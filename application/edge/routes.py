@@ -186,7 +186,7 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
     Combined API for vehicle detection that handles:
     1. Vehicle creation/lookup
     2. Watchlist status check
-    3. Vehicle log creation/update
+    3. Vehicle log creation/update (per vehicle, location, and calendar day)
     4. Notification sending (if blacklisted/whitelisted)
 
     """
@@ -229,12 +229,13 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
         
         logger.info(f"Watchlist Check :: VehicleID -> {vehicle.vehicle_id} :: Blacklisted -> {is_blacklisted} :: Whitelisted -> {is_whitelisted}")
         
-        # Step 3: Create or update vehicle log
+        # Step 3: Create or update vehicle log (one row per vehicle + location + day)
         log_date = payload.timestamp.split(" ")[0]
         existing_log = (
             db.query(TrnVehicleLog)
             .filter(
                 TrnVehicleLog.vehicle_id == vehicle.vehicle_id,
+                TrnVehicleLog.location_id == payload.location_id,
                 func.date(TrnVehicleLog.first_seen) == log_date
             )
             .first()
