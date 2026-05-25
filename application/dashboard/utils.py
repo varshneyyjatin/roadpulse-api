@@ -1,7 +1,7 @@
 """
 Utility functions for dashboard.
 """
-from typing import List, Dict
+from typing import List, Dict, Optional
 import json
 from application.helpers.logger import get_logger
 
@@ -106,3 +106,29 @@ def extract_accessible_locations_checkpoints(access_entries: List, db=None, comp
         "location_ids": None if has_all_locations else list(set(location_ids)) if location_ids else [],
         "checkpoint_ids": None if has_all_checkpoints else list(set(checkpoint_ids)) if checkpoint_ids else []
     }
+
+
+def user_can_access_detection(
+    location_ids: Optional[List[int]],
+    checkpoint_ids: Optional[List[int]],
+    detection_location_id: int,
+    detection_checkpoint_id: Optional[int] = None,
+) -> bool:
+    """
+    Mirror dashboard vehicle-log visibility for a single detection.
+
+    List queries filter by latest_data checkpoint_id when checkpoint_ids is set.
+    """
+    if checkpoint_ids is not None and len(checkpoint_ids) == 0:
+        return False
+
+    if detection_checkpoint_id is not None:
+        if checkpoint_ids is not None:
+            return detection_checkpoint_id in checkpoint_ids
+        if location_ids is not None:
+            return detection_location_id in location_ids
+        return True
+
+    if location_ids is None:
+        return True
+    return detection_location_id in location_ids

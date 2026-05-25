@@ -249,6 +249,7 @@ def get_vehicle_logs(
         db=db,
         use_expanded=use_expanded_pagination,
         entries=raw_entries if use_expanded_pagination else raw_logs,
+        include_vehicle_type=(current_user.role or "").lower() == "creator",
     )
 
     # ── 8. Presign all collected image paths in one batch ─────────────────
@@ -348,7 +349,18 @@ def _picture_paths(picture_data: dict) -> tuple[str | None, str | None]:
     plate = picture_data.get("CutoutPic", {}).get("Content")
     return vehicle, plate
 
-def _build_result(db: Session, use_expanded: bool, entries) -> tuple[list, set]:
+def _vehicle_type(picture_data: dict) -> str | None:
+    if not picture_data:
+        return None
+    return picture_data.get("Vehicle", {}).get("VehicleType")
+
+def _build_result(
+    db: Session,
+    use_expanded: bool,
+    entries,
+    *,
+    include_vehicle_type: bool = False,
+) -> tuple[list, set]:
     image_paths: set[str] = set()
     result: list[dict] = []
 
@@ -370,26 +382,27 @@ def _build_result(db: Session, use_expanded: bool, entries) -> tuple[list, set]:
             cp_id = history_entry.get("checkpoint_id")
             cp_info = cp_cache.get(cp_id, {})
 
-            result.append(
-                {
-                    "log_id": log.log_id,
-                    "vehicle_id": log.vehicle_id,
-                    "detection_number": ed["detection_number"],
-                    "location_id": cp_info.get("location_id"),
-                    "location_name": cp_info.get("location_name"),
-                    "checkpoint_id": cp_id,
-                    "checkpoint_name": cp_info.get("checkpoint_name"),
-                    "timestamp": picture_data.get("SnapInfo", {}).get("SnapTime"),
-                    "plate_number": _display_plate(log),
-                    "is_blacklisted": bool(log.is_blacklisted),
-                    "is_whitelisted": bool(log.is_whitelisted),
-                    "latest_data_vehicle_image": vehicle_img,
-                    "latest_data_number_plate_image": plate_img,
-                    "is_multiple_times": ed["total_detections"] > 1,
-                    "is_revised": bool(log.is_revised),
-                    "timeline": [],
-                }
-            )
+            row = {
+                "log_id": log.log_id,
+                "vehicle_id": log.vehicle_id,
+                "detection_number": ed["detection_number"],
+                "location_id": cp_info.get("location_id"),
+                "location_name": cp_info.get("location_name"),
+                "checkpoint_id": cp_id,
+                "checkpoint_name": cp_info.get("checkpoint_name"),
+                "timestamp": picture_data.get("SnapInfo", {}).get("SnapTime"),
+                "plate_number": _display_plate(log),
+                "is_blacklisted": bool(log.is_blacklisted),
+                "is_whitelisted": bool(log.is_whitelisted),
+                "latest_data_vehicle_image": vehicle_img,
+                "latest_data_number_plate_image": plate_img,
+                "is_multiple_times": ed["total_detections"] > 1,
+                "is_revised": bool(log.is_revised),
+                "timeline": [],
+            }
+            if include_vehicle_type:
+                row["vehicle_type"] = _vehicle_type(picture_data)
+            result.append(row)
     else:
         cp_ids = _collect_checkpoint_ids_from_logs(entries)
         cp_cache = _checkpoint_cache(db, cp_ids)
@@ -415,15 +428,16 @@ def _build_result(db: Session, use_expanded: bool, entries) -> tuple[list, set]:
 
                     cp_id = entry.get("checkpoint_id")
                     cp_info = cp_cache.get(cp_id, {})
-                    timeline.append(
-                        {
-                            "location_name": cp_info.get("location_name"),
-                            "checkpoint_name": cp_info.get("checkpoint_name"),
-                            "time": ep.get("SnapInfo", {}).get("SnapTime", ""),
-                            "vehicle_image": v_img,
-                            "number_plate_image": p_img,
-                        }
-                    )
+                    tl_row = {
+                        "location_name": cp_info.get("location_name"),
+                        "checkpoint_name": cp_info.get("checkpoint_name"),
+                        "time": ep.get("SnapInfo", {}).get("SnapTime", ""),
+                        "vehicle_image": v_img,
+                        "number_plate_image": p_img,
+                    }
+                    if include_vehicle_type:
+                        tl_row["vehicle_type"] = _vehicle_type(ep)
+                    timeline.append(tl_row)
 
             row: dict = {
                 "log_id": log.log_id,
@@ -442,6 +456,9 @@ def _build_result(db: Session, use_expanded: bool, entries) -> tuple[list, set]:
                 "is_revised": bool(log.is_revised),
                 "timeline": timeline,
             }
+
+            if include_vehicle_type:
+                row["vehicle_type"] = _vehicle_type(picture_data)
 
             if log.is_revised and log.revised_data:
                 row["revised_data"] = log.revised_data

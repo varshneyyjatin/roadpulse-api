@@ -15,6 +15,18 @@ from application.auth.utils import verify_basic_auth
 logger = get_logger("edge")
 router = APIRouter(prefix="/edge", tags=["EdgeBox"])
 
+_DETECTION_TS_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f")
+
+
+def _parse_detection_timestamp(value: str) -> datetime:
+    """Parse edge payload timestamp into a timezone-naive datetime for DB columns."""
+    for fmt in _DETECTION_TS_FORMATS:
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid detection timestamp: {value!r}")
+
 @router.get("/box-config", response_model=List[LocationSchema])
 def get_company_details_by_mac(
     mac_address: str, 
@@ -246,11 +258,13 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
         if payload.checkpoint_id:
             data_with_checkpoint["checkpoint_id"] = payload.checkpoint_id
         
+        detection_ts = _parse_detection_timestamp(payload.timestamp)
+
         if existing_log:
             # Update existing log
             existing_log.history_data.append(data_with_checkpoint)
             existing_log.latest_data = data_with_checkpoint
-            existing_log.last_seen = payload.timestamp
+            existing_log.last_seen = detection_ts
             existing_log.updated_by = "system_generated"
             existing_log.updated_at = datetime.utcnow()
             
@@ -266,9 +280,9 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
                 vehicle_id=vehicle.vehicle_id,
                 driver_id=payload.driver_id,
                 location_id=payload.location_id,
-                timestamp=payload.timestamp,
-                first_seen=payload.timestamp,
-                last_seen=payload.timestamp,
+                timestamp=detection_ts,
+                first_seen=detection_ts,
+                last_seen=detection_ts,
                 history_data=[data_with_checkpoint],
                 latest_data=data_with_checkpoint,
                 created_by="system_generated",

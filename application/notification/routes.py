@@ -6,9 +6,95 @@ from application.database.session import get_db
 from application.auth.utils import get_current_user
 from application.notification import crud, schemas
 from application.helpers.logger import get_logger
+from application.database.models.transactions.access_control import TrnAccessControl
+from application.dashboard.utils import extract_accessible_locations_checkpoints
 
 logger = get_logger("notification")
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
+
+
+def _notification_access_scope(db: Session, current_user) -> dict:
+    """Resolve location/checkpoint access for notification list and counts."""
+    role = (current_user.role or "").lower()
+    if role == "creator":
+        return {
+            "company_id": None,
+            "has_all_locations_access": True,
+            "accessible_location_ids": None,
+            "has_all_checkpoints_access": True,
+            "accessible_checkpoint_ids": None,
+        }
+
+    access_entries = (
+        db.query(TrnAccessControl)
+        .filter(
+            TrnAccessControl.user_id == current_user.user_id,
+            TrnAccessControl.disabled == False,
+            TrnAccessControl.is_deleted == False,
+        )
+        .all()
+    )
+    scope = extract_accessible_locations_checkpoints(
+        access_entries,
+        db=db,
+        company_id=current_user.company_id,
+        role=current_user.role,
+    )
+    return {
+        "company_id": current_user.company_id,
+        "has_all_locations_access": scope["location_ids"] is None,
+        "accessible_location_ids": scope["location_ids"],
+        "has_all_checkpoints_access": scope["checkpoint_ids"] is None,
+        "accessible_checkpoint_ids": scope["checkpoint_ids"],
+    }
+
+
+def _format_notifications_with_presigned_urls(notifications: list) -> list:
+    from application.helpers.storage import get_storage
+
+    result = []
+    image_paths: set[str] = set()
+
+    for notification, tracker in notifications:
+        notification_obj = {
+            "notification_id": notification.notification_id,
+            "user_id": notification.user_id,
+            "company_id": notification.company_id,
+            "location_id": notification.location_id,
+            "notification_type": notification.notification_type,
+            "title": notification.title,
+            "message": notification.message,
+            "priority": notification.priority,
+            "context_data": notification.context_data,
+            "is_read": tracker.is_read if tracker else False,
+            "read_at": tracker.read_at if tracker else None,
+            "created_at": notification.created_at,
+            "expires_at": notification.expires_at,
+        }
+        if notification.context_data:
+            vehicle_image = notification.context_data.get("vehicle_image")
+            plate_image = notification.context_data.get("plate_image")
+            notification_obj["vehicle_image"] = vehicle_image
+            notification_obj["plate_image"] = plate_image
+            if vehicle_image:
+                image_paths.add(vehicle_image)
+            if plate_image:
+                image_paths.add(plate_image)
+        else:
+            notification_obj["vehicle_image"] = None
+            notification_obj["plate_image"] = None
+        result.append(notification_obj)
+
+    storage = get_storage()
+    presigned_urls = storage.generate_presigned_urls_batch(list(image_paths), expiration=3600)
+    for notification_obj in result:
+        vehicle_img = notification_obj.get("vehicle_image")
+        plate_img = notification_obj.get("plate_image")
+        if vehicle_img:
+            notification_obj["vehicle_image"] = presigned_urls.get(vehicle_img)
+        if plate_img:
+            notification_obj["plate_image"] = presigned_urls.get(plate_img)
+    return result
 
 
 @router.post("/", response_model=schemas.NotificationResponse)
@@ -106,72 +192,21 @@ def get_notifications(
     )
     
     try:
-        # Creator can see all companies, others only their company
-        filter_company_id = None if current_user.role == 'creator' else company_id
-        
-        notifications = crud.get_user_notifications(
+        scope = _notification_access_scope(db, current_user)
+        notifications = crud.get_user_notifications_with_access(
             db=db,
             user_id=user_id,
-            company_id=filter_company_id,
+            company_id=scope["company_id"],
+            accessible_location_ids=scope["accessible_location_ids"],
+            has_all_locations_access=scope["has_all_locations_access"],
+            accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
+            has_all_checkpoints_access=scope["has_all_checkpoints_access"],
             is_read=request.is_read,
             notification_type=request.notification_type,
-            limit=request.limit
+            limit=request.limit,
         )
-        
-        result = []
-        image_paths = set()  # Collect all image paths
-        
-        for notification, tracker in notifications:
-            notification_obj = {
-                "notification_id": notification.notification_id,
-                "user_id": notification.user_id,
-                "company_id": notification.company_id,
-                "location_id": notification.location_id,
-                "notification_type": notification.notification_type,
-                "title": notification.title,
-                "message": notification.message,
-                "priority": notification.priority,
-                "context_data": notification.context_data,
-                "is_read": tracker.is_read if tracker else False,
-                "read_at": tracker.read_at if tracker else None,
-                "created_at": notification.created_at,
-                "expires_at": notification.expires_at
-            }
-            
-            # Extract images from context_data for easier access
-            if notification.context_data:
-                vehicle_image = notification.context_data.get("vehicle_image")
-                plate_image = notification.context_data.get("plate_image")
-                
-                notification_obj["vehicle_image"] = vehicle_image
-                notification_obj["plate_image"] = plate_image
-                
-                # Collect image paths for batch URL generation
-                if vehicle_image:
-                    image_paths.add(vehicle_image)
-                if plate_image:
-                    image_paths.add(plate_image)
-            else:
-                notification_obj["vehicle_image"] = None
-                notification_obj["plate_image"] = None
-            
-            result.append(notification_obj)
-        
-        # Generate presigned URLs for all images in batch
-        from application.helpers.storage import get_storage
-        storage = get_storage()
-        presigned_urls = storage.generate_presigned_urls_batch(list(image_paths), expiration=3600)
-        
-        # Replace image paths with presigned URLs
-        for notification_obj in result:
-            vehicle_img = notification_obj.get("vehicle_image")
-            plate_img = notification_obj.get("plate_image")
-            
-            if vehicle_img:
-                notification_obj["vehicle_image"] = presigned_urls.get(vehicle_img)
-            if plate_img:
-                notification_obj["plate_image"] = presigned_urls.get(plate_img)
-        
+        result = _format_notifications_with_presigned_urls(notifications)
+
         logger.info(
             f"Get Notifications Success :: UserID -> {user_id} :: "
             f"Count -> {len(result)}"
@@ -243,13 +278,15 @@ def get_unread_count(
     company_id = current_user.company_id
     
     try:
-        # Creator can see all companies, others only their company
-        filter_company_id = None if current_user.role == 'creator' else company_id
-        
+        scope = _notification_access_scope(db, current_user)
         count = crud.get_unread_count(
             db=db,
             user_id=user_id,
-            company_id=filter_company_id
+            company_id=scope["company_id"],
+            accessible_location_ids=scope["accessible_location_ids"],
+            has_all_locations_access=scope["has_all_locations_access"],
+            accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
+            has_all_checkpoints_access=scope["has_all_checkpoints_access"],
         )
         
         logger.info(f"Unread Count :: UserID -> {user_id} :: Count -> {count}")
@@ -276,8 +313,8 @@ def get_my_notifications(
     db: Session = Depends(get_db)
 ):
     """
-    Get all notifications for current user (simplified - no access control for now).
-    
+    Get all notifications for current user (filtered by location/checkpoint access).
+
     Query Parameters:
     - is_read: Filter by read status (optional)
     - notification_type: Filter by notification type (optional)
@@ -292,108 +329,62 @@ def get_my_notifications(
     logger.info(f"My Notifications :: UserID:{user_id} :: IsRead:{is_read} :: Type:{notification_type} :: Limit:{limit} :: NavMode:{nav_notification}")
     
     try:
-        # If nav_notification is true, get only latest 3 UNREAD notifications
+        scope = _notification_access_scope(db, current_user)
+
         if nav_notification:
-            # Force is_read=False for nav mode to get only unread
-            notifications = crud.get_user_notifications(
+            notifications = crud.get_user_notifications_with_access(
                 db=db,
                 user_id=user_id,
-                company_id=company_id,
-                is_read=False,  # Only unread notifications
+                company_id=scope["company_id"],
+                accessible_location_ids=scope["accessible_location_ids"],
+                has_all_locations_access=scope["has_all_locations_access"],
+                accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
+                has_all_checkpoints_access=scope["has_all_checkpoints_access"],
+                is_read=False,
                 notification_type=notification_type,
-                limit=3  # Only 3 latest
+                limit=3,
             )
-            
-            result = []
-            for notification, tracker in notifications:
-                result.append({
-                    "notification_type": notification.notification_type,
-                    "title": notification.title,
-                    "message": notification.message
-                })
-            
-            # Get unread count for nav mode
-            filter_company_id = None if current_user.role == 'creator' else company_id
+            result = [
+                {
+                    "notification_type": n.notification_type,
+                    "title": n.title,
+                    "message": n.message,
+                }
+                for n, _ in notifications
+            ]
             unread_count = crud.get_unread_count(
                 db=db,
                 user_id=user_id,
-                company_id=filter_company_id
+                company_id=scope["company_id"],
+                accessible_location_ids=scope["accessible_location_ids"],
+                has_all_locations_access=scope["has_all_locations_access"],
+                accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
+                has_all_checkpoints_access=scope["has_all_checkpoints_access"],
             )
-            
-            logger.info(f"My Notifications Success (Nav) :: UserID:{user_id} :: Count:{len(result)} :: Unread:{unread_count}")
-            
+            logger.info(
+                f"My Notifications Success (Nav) :: UserID:{user_id} :: "
+                f"Count:{len(result)} :: Unread:{unread_count}"
+            )
             return {
                 "total": len(result),
                 "unread_count": unread_count,
-                "notifications": result
+                "notifications": result,
             }
-        
-        # Regular mode - get notifications based on filters
-        notifications = crud.get_user_notifications(
+
+        notifications = crud.get_user_notifications_with_access(
             db=db,
             user_id=user_id,
-            company_id=company_id,
+            company_id=scope["company_id"],
+            accessible_location_ids=scope["accessible_location_ids"],
+            has_all_locations_access=scope["has_all_locations_access"],
+            accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
+            has_all_checkpoints_access=scope["has_all_checkpoints_access"],
             is_read=is_read,
             notification_type=notification_type,
-            limit=limit
+            limit=limit,
         )
-        
-        result = []
-        
-        # Full notification data with images
-        image_paths = set()  # Collect all image paths
-        
-        for notification, tracker in notifications:
-            notification_obj = {
-                "notification_id": notification.notification_id,
-                "user_id": notification.user_id,
-                "company_id": notification.company_id,
-                "location_id": notification.location_id,
-                "notification_type": notification.notification_type,
-                "title": notification.title,
-                "message": notification.message,
-                "priority": notification.priority,
-                "context_data": notification.context_data,
-                "is_read": tracker.is_read if tracker else False,
-                "read_at": tracker.read_at if tracker else None,
-                "created_at": notification.created_at,
-                "expires_at": notification.expires_at
-            }
-            
-            # Extract images from context_data for easier access
-            if notification.context_data:
-                vehicle_image = notification.context_data.get("vehicle_image")
-                plate_image = notification.context_data.get("plate_image")
-                
-                notification_obj["vehicle_image"] = vehicle_image
-                notification_obj["plate_image"] = plate_image
-                
-                # Collect image paths for batch URL generation
-                if vehicle_image:
-                    image_paths.add(vehicle_image)
-                if plate_image:
-                    image_paths.add(plate_image)
-            else:
-                notification_obj["vehicle_image"] = None
-                notification_obj["plate_image"] = None
-            
-            result.append(notification_obj)
-        
-        # Generate presigned URLs for all images in batch
-        from application.helpers.storage import get_storage
-        storage = get_storage()
-        presigned_urls = storage.generate_presigned_urls_batch(list(image_paths), expiration=3600)
-        
-        # Replace image paths with presigned URLs
-        for notification_obj in result:
-            vehicle_img = notification_obj.get("vehicle_image")
-            plate_img = notification_obj.get("plate_image")
-            
-            if vehicle_img:
-                notification_obj["vehicle_image"] = presigned_urls.get(vehicle_img)
-            if plate_img:
-                notification_obj["plate_image"] = presigned_urls.get(plate_img)
-        
+        result = _format_notifications_with_presigned_urls(notifications)
+
         logger.info(f"My Notifications Success :: UserID:{user_id} :: Count:{len(result)}")
         
         return {

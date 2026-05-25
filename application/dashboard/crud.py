@@ -10,6 +10,100 @@ from application.database.models.checkpoint import MstCheckpoint
 from application.database.models.location import MstLocation
 from application.database.models.watchlist import MstWatchlist
 from application.database.models.camera import MstCamera
+from sqlalchemy import func
+
+
+def _latest_detection_time():
+    """
+    Latest detection moment: last_seen (updated with latest_data) or timestamp fallback.
+    """
+    return func.coalesce(TrnVehicleLog.last_seen, TrnVehicleLog.timestamp)
+
+
+def _empty_summary_counts(location_ids: List[int] | None = None) -> Dict:
+    total_locations = len(location_ids) if location_ids else 0
+    return {
+        "total_vehicles": 0,
+        "total_locations": total_locations,
+        "total_cameras": 0,
+        "blacklisted_vehicle_count": 0,
+        "multiple_detections_count": 0,
+    }
+
+
+def _vehicle_logs_access_query(
+    db: Session,
+    company_id: int,
+    checkpoint_ids: List[int] | None = None,
+    start_date=None,
+    end_date=None,
+):
+    """
+    Base vehicle-log query aligned with get_vehicle_logs_with_blacklist access rules.
+    Returns None when checkpoint_ids is an empty list (no access).
+    """
+    from sqlalchemy import and_, cast, Integer, text
+
+    if checkpoint_ids is not None and len(checkpoint_ids) == 0:
+        return None
+
+    filters: list = []
+    _apply_last_seen_date_filters(filters, start_date, end_date)
+
+    query = (
+        db.query(TrnVehicleLog)
+        .join(MstVehicle, TrnVehicleLog.vehicle_id == MstVehicle.vehicle_id)
+        .outerjoin(
+            MstCheckpoint,
+            MstCheckpoint.checkpoint_id
+            == cast(TrnVehicleLog.latest_data.op("->>")(text("'checkpoint_id'")), Integer),
+        )
+        .outerjoin(MstLocation, MstCheckpoint.location_id == MstLocation.location_id)
+        .outerjoin(
+            MstWatchlist,
+            and_(
+                TrnVehicleLog.vehicle_id == MstWatchlist.vehicle_id,
+                MstWatchlist.company_id == company_id,
+                MstWatchlist.is_deleted == False,
+                MstWatchlist.disabled == False,
+            ),
+        )
+    )
+
+    if filters:
+        query = query.filter(and_(*filters))
+
+    if checkpoint_ids is not None:
+        query = query.filter(MstCheckpoint.checkpoint_id.in_(checkpoint_ids))
+
+    return query
+
+
+def _apply_last_seen_date_filters(
+    filters: list,
+    start_date=None,
+    end_date=None,
+) -> None:
+    """
+    Filter by latest detection time (last_seen), not first-seen timestamp alone.
+
+    Edge updates last_seen whenever latest_data is written.
+    coalesce(last_seen, timestamp) covers legacy rows where last_seen is null.
+    """
+    latest_time = _latest_detection_time()
+    if start_date:
+        if isinstance(start_date, date) and not isinstance(start_date, datetime):
+            start_datetime = datetime.combine(start_date, datetime.min.time())
+        else:
+            start_datetime = start_date
+        filters.append(latest_time >= start_datetime)
+    if end_date:
+        if isinstance(end_date, date) and not isinstance(end_date, datetime):
+            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
+            filters.append(latest_time < end_datetime)
+        else:
+            filters.append(latest_time < end_date)
+
 
 def get_vehicle_logs_by_locations_checkpoints(
     db: Session,
@@ -52,26 +146,14 @@ def get_vehicle_logs_by_locations_checkpoints(
     if location_ids is not None:
         query = query.filter(TrnVehicleLog.location_id.in_(location_ids))
     
-    # Filter by date/datetime range if provided
-    if start_date:
-        if isinstance(start_date, date) and not isinstance(start_date, datetime):
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-        else:
-            start_datetime = start_date
-        query = query.filter(TrnVehicleLog.timestamp >= start_datetime)
-    
-    if end_date:
-        if isinstance(end_date, date) and not isinstance(end_date, datetime):
-            # Add 1 day and use < instead of <= to include all of end_date
-            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
-            query = query.filter(TrnVehicleLog.timestamp < end_datetime)
-        else:
-            # For datetime objects, use < (routes.py already added 1 day for date inputs)
-            query = query.filter(TrnVehicleLog.timestamp < end_date)
-    
-    # Order by most recent first
-    query = query.order_by(TrnVehicleLog.last_seen.desc())
-    
+    date_filters: list = []
+    _apply_last_seen_date_filters(date_filters, start_date, end_date)
+    if date_filters:
+        from sqlalchemy import and_
+        query = query.filter(and_(*date_filters))
+
+    query = query.order_by(_latest_detection_time().desc().nullslast())
+
     return query.all()
 
 
@@ -116,21 +198,8 @@ def get_vehicle_logs_with_blacklist(
     # TrnVehicleLog.location_id is the first detection location, not the latest
     # Location filtering will be done via checkpoint_ids parameter
     
-    if start_date:
-        if isinstance(start_date, date) and not isinstance(start_date, datetime):
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-        else:
-            start_datetime = start_date
-        filters.append(TrnVehicleLog.timestamp >= start_datetime)
-    if end_date:
-        if isinstance(end_date, date) and not isinstance(end_date, datetime):
-            # Add 1 day and use < instead of <= to include all of end_date
-            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
-            filters.append(TrnVehicleLog.timestamp < end_datetime)
-        else:
-            # For datetime objects, use < (routes.py already added 1 day for date inputs)
-            filters.append(TrnVehicleLog.timestamp < end_date)
-    
+    _apply_last_seen_date_filters(filters, start_date, end_date)
+
     # Single optimized query with all joins
     from sqlalchemy import cast, Integer, text
     
@@ -209,8 +278,11 @@ def get_vehicle_logs_with_blacklist(
     # Calculate offset for pagination
     offset = (page - 1) * page_size
     
-    # Order by indexed column and apply pagination
-    query = query.order_by(TrnVehicleLog.timestamp.desc()).offset(offset).limit(page_size)
+    query = (
+        query.order_by(_latest_detection_time().desc().nullslast())
+        .offset(offset)
+        .limit(page_size)
+    )
     
     return query.all()
 
@@ -244,70 +316,36 @@ def get_summary_counts(
         - blacklisted_vehicle_count: Blacklisted vehicles in date range
         - multiple_detections_count: Vehicles with multiple detections in date range
     """
-    from sqlalchemy import func, select, and_, case
-    
-    # ===== BUILD FILTERS FOR DATE RANGE =====
-    filters = []
-    
-    # Date/datetime filters
-    if start_date:
-        if isinstance(start_date, date) and not isinstance(start_date, datetime):
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-        else:
-            start_datetime = start_date
-        filters.append(TrnVehicleLog.timestamp >= start_datetime)
-    if end_date:
-        if isinstance(end_date, date) and not isinstance(end_date, datetime):
-            # Add 1 day and use < instead of <= to include all of end_date
-            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
-            filters.append(TrnVehicleLog.timestamp < end_datetime)
-        else:
-            # For datetime objects, use < (routes.py already added 1 day for date inputs)
-            filters.append(TrnVehicleLog.timestamp < end_date)
-    
-    # Location filter
-    if location_ids is not None:
-        filters.append(TrnVehicleLog.location_id.in_(location_ids))
-    
-    # ===== TOTAL VEHICLES & BLACKLISTED COUNT (WITH DATE FILTER) =====
-    # Get unique vehicles in date range
-    vehicle_subquery = select(TrnVehicleLog.vehicle_id).distinct()
-    if filters:
-        vehicle_subquery = vehicle_subquery.where(and_(*filters))
-    vehicle_subquery = vehicle_subquery.subquery()
-    
-    # Single query to get both total and blacklisted counts
-    counts = db.query(
-        func.count(vehicle_subquery.c.vehicle_id).label('total_vehicles'),
-        func.count(MstWatchlist.vehicle_id).label('blacklisted_count')
-    ).outerjoin(
-        MstWatchlist,
-        and_(
-            vehicle_subquery.c.vehicle_id == MstWatchlist.vehicle_id,
-            MstWatchlist.company_id == company_id,
-            MstWatchlist.is_blacklisted == True,
-            MstWatchlist.is_deleted == False,
-            MstWatchlist.disabled == False
-        )
-    ).first()
-    
-    total_vehicles = counts.total_vehicles if counts else 0
-    blacklisted_count = counts.blacklisted_count if counts else 0
-    
-    # ===== MULTIPLE DETECTIONS COUNT (WITH DATE FILTER) =====
-    # Count vehicles with multiple detections in date range
-    multiple_detections_query = db.query(
-        func.count().label('multiple_count')
-    ).select_from(TrnVehicleLog)
-    
-    if filters:
-        multiple_detections_query = multiple_detections_query.filter(and_(*filters))
-    
-    multiple_detections_query = multiple_detections_query.filter(
-        func.json_array_length(TrnVehicleLog.history_data) > 1
+    from sqlalchemy import func, and_
+
+    base_query = _vehicle_logs_access_query(
+        db,
+        company_id=company_id,
+        checkpoint_ids=checkpoint_ids,
+        start_date=start_date,
+        end_date=end_date,
     )
-    
-    multiple_detections_count = multiple_detections_query.scalar() or 0
+    if base_query is None:
+        return _empty_summary_counts(location_ids)
+
+    total_vehicles = (
+        base_query.with_entities(func.count(func.distinct(TrnVehicleLog.vehicle_id))).scalar()
+        or 0
+    )
+
+    blacklisted_count = (
+        base_query.filter(MstWatchlist.is_blacklisted == True)
+        .with_entities(func.count(func.distinct(TrnVehicleLog.vehicle_id)))
+        .scalar()
+        or 0
+    )
+
+    multiple_detections_count = (
+        base_query.filter(func.json_array_length(TrnVehicleLog.history_data) > 1)
+        .with_entities(func.count())
+        .scalar()
+        or 0
+    )
     
     # Total Locations - Simple count from list (no DB query)
     if location_ids is not None and len(location_ids) > 0:
@@ -368,60 +406,24 @@ def get_vehicle_logs_count(
     Returns:
         Total count of matching records (history_data entries if plate_number provided, else log records)
     """
-    from sqlalchemy import and_, func, cast, Integer, text
-    
-    # Build filter conditions
-    filters = []
-    
-    # Handle location_ids: None means all, empty list means no access
-    if location_ids is not None:
-        if len(location_ids) == 0:
-            # Empty list means no access - return 0
-            return 0
-        filters.append(TrnVehicleLog.location_id.in_(location_ids))
-    
-    if start_date:
-        if isinstance(start_date, date) and not isinstance(start_date, datetime):
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-        else:
-            start_datetime = start_date
-        filters.append(TrnVehicleLog.timestamp >= start_datetime)
-    if end_date:
-        if isinstance(end_date, date) and not isinstance(end_date, datetime):
-            # Add 1 day and use < instead of <= to include all of end_date
-            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
-            filters.append(TrnVehicleLog.timestamp < end_datetime)
-        else:
-            # For datetime objects, use < (routes.py already added 1 day for date inputs)
-            filters.append(TrnVehicleLog.timestamp < end_date)
-    
-    # Build count query with same filters as main query
-    query = db.query(TrnVehicleLog).join(
-        MstVehicle, TrnVehicleLog.vehicle_id == MstVehicle.vehicle_id
-    ).outerjoin(
-        MstCheckpoint,
-        MstCheckpoint.checkpoint_id == cast(TrnVehicleLog.latest_data.op('->>')(text("'checkpoint_id'")), Integer)
-    ).outerjoin(
-        MstLocation, MstCheckpoint.location_id == MstLocation.location_id
-    ).outerjoin(
-        MstWatchlist,
-        and_(
-            TrnVehicleLog.vehicle_id == MstWatchlist.vehicle_id,
-            MstWatchlist.company_id == company_id,
-            MstWatchlist.is_deleted == False,
-            MstWatchlist.disabled == False
-        )
+    if checkpoint_ids is not None and len(checkpoint_ids) == 0:
+        return 0
+
+    query = _vehicle_logs_access_query(
+        db,
+        company_id=company_id,
+        checkpoint_ids=checkpoint_ids,
+        start_date=start_date,
+        end_date=end_date,
     )
-    
+    if query is None:
+        return 0
+
     # Apply plate number filter if provided
     if plate_number:
         plate_number_upper = plate_number.strip().upper()
-        filters.append(MstVehicle.plate_number == plate_number_upper)
-    
-    # Apply all filters at once
-    if filters:
-        query = query.filter(and_(*filters))
-    
+        query = query.filter(MstVehicle.plate_number == plate_number_upper)
+
     # Apply watchlist filters if provided
     if is_blacklisted is not None:
         if is_blacklisted:
@@ -494,34 +496,20 @@ def get_vehicle_logs_with_blacklist_expanded(
     """
     from sqlalchemy import and_, cast, Integer, text
     
-    # Build filter conditions
-    filters = []
-    
-    # IMPORTANT: Filter by location_id based on latest_data (not history_data)
-    # This ensures only logs from selected locations are returned
-    if location_ids is not None:
-        if len(location_ids) == 0:
-            # Empty list means no access - return empty list
-            return []
-        filters.append(TrnVehicleLog.location_id.in_(location_ids))
-    
-    if start_date:
-        if isinstance(start_date, date) and not isinstance(start_date, datetime):
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-        else:
-            start_datetime = start_date
-        filters.append(TrnVehicleLog.timestamp >= start_datetime)
-    if end_date:
-        if isinstance(end_date, date) and not isinstance(end_date, datetime):
-            # Add 1 day and use < instead of <= to include all of end_date
-            end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
-            filters.append(TrnVehicleLog.timestamp < end_datetime)
-        else:
-            # For datetime objects, use < (routes.py already added 1 day for date inputs)
-            filters.append(TrnVehicleLog.timestamp < end_date)
-    
-    # Build query with all joins - fetch ALL matching logs
-    query = db.query(
+    if checkpoint_ids is not None and len(checkpoint_ids) == 0:
+        return []
+
+    access_query = _vehicle_logs_access_query(
+        db,
+        company_id=company_id,
+        checkpoint_ids=checkpoint_ids,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    if access_query is None:
+        return []
+
+    query = access_query.with_entities(
         TrnVehicleLog.log_id,
         TrnVehicleLog.vehicle_id,
         TrnVehicleLog.location_id,
@@ -537,41 +525,13 @@ def get_vehicle_logs_with_blacklist_expanded(
         MstCheckpoint.checkpoint_id,
         MstCheckpoint.name.label("checkpoint_name"),
         MstWatchlist.is_blacklisted,
-        MstWatchlist.is_whitelisted
-    ).join(
-        MstVehicle, TrnVehicleLog.vehicle_id == MstVehicle.vehicle_id
-    ).outerjoin(
-        MstCheckpoint,
-        MstCheckpoint.checkpoint_id == cast(TrnVehicleLog.latest_data.op('->>')(text("'checkpoint_id'")), Integer)
-    ).outerjoin(
-        MstLocation, MstCheckpoint.location_id == MstLocation.location_id
-    ).outerjoin(
-        MstWatchlist,
-        and_(
-            TrnVehicleLog.vehicle_id == MstWatchlist.vehicle_id,
-            MstWatchlist.company_id == company_id,
-            MstWatchlist.is_deleted == False,
-            MstWatchlist.disabled == False
-        )
+        MstWatchlist.is_whitelisted,
     )
-    
-    # Apply plate number filter if provided
+
     if plate_number:
         plate_number_upper = plate_number.strip().upper()
-        filters.append(MstVehicle.plate_number == plate_number_upper)
-    
-    # Apply all filters at once
-    if filters:
-        query = query.filter(and_(*filters))
-    
-    # IMPORTANT: Filter by checkpoint (which filters by latest location, not first location)
-    if checkpoint_ids is not None:
-        if len(checkpoint_ids) == 0:
-            # Empty list means no access - return empty list
-            return []
-        # Filter by checkpoint_id from latest_data (via MstCheckpoint join)
-        query = query.filter(MstCheckpoint.checkpoint_id.in_(checkpoint_ids))
-    
+        query = query.filter(MstVehicle.plate_number == plate_number_upper)
+
     # Apply watchlist filters if provided
     if is_blacklisted is not None:
         if is_blacklisted:
@@ -589,10 +549,9 @@ def get_vehicle_logs_with_blacklist_expanded(
                 (MstWatchlist.is_whitelisted == False) | (MstWatchlist.is_whitelisted.is_(None))
             )
     
-    # Order by timestamp and fetch ALL matching logs
-    query = query.order_by(TrnVehicleLog.timestamp.desc())
+    query = query.order_by(_latest_detection_time().desc().nullslast())
     logs = query.all()
-    
+
     # Expand history_data into separate entries
     expanded_entries = []
     for log in logs:
