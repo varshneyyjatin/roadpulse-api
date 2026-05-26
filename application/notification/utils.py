@@ -43,11 +43,11 @@ def send_watchlist_alert(
     Returns:
         Number of notifications created
     """
-    # Get users with access to this location
-    user_ids = crud.get_users_with_location_access(
+    user_ids = crud.get_users_with_detection_access(
         db=db,
         company_id=company_id,
-        location_id=location_id
+        location_id=location_id,
+        checkpoint_id=checkpoint_id,
     )
     
     if not user_ids:

@@ -14,58 +14,70 @@ def get_users_with_location_access(
     company_id: int,
     location_id: int
 ) -> List[int]:
+    """Deprecated: use get_users_with_detection_access."""
+    return get_users_with_detection_access(
+        db=db,
+        company_id=company_id,
+        location_id=location_id,
+        checkpoint_id=None,
+    )
+
+
+def get_users_with_detection_access(
+    db: Session,
+    company_id: int,
+    location_id: int,
+    checkpoint_id: Optional[int] = None,
+) -> List[int]:
     """
-    Get all user IDs who have access to a specific location.
-    
-    Args:
-        db: Session
-        company_id: Company ID
-        location_id: Location ID
-        
-    Returns:
-        List of user IDs with access to the location
+    User IDs who may see this detection on the dashboard (location + checkpoint access).
     """
-    import json
-    from sqlalchemy import text
-    
-    # Query users with location access
-    # access_data format: {"access_ids": [1, 2, 3]} or NULL (all locations)
-    
-    # Get all access control entries for location type
-    access_entries = db.query(
-        TrnAccessControl.user_id,
-        TrnAccessControl.access_data
-    ).join(
-        MstUser, TrnAccessControl.user_id == MstUser.id
-    ).filter(
-        and_(
-            TrnAccessControl.access_type == 'location',
-            TrnAccessControl.disabled == False,
-            TrnAccessControl.is_deleted == False,
+    from application.dashboard.utils import (
+        extract_accessible_locations_checkpoints,
+        user_can_access_detection,
+    )
+
+    users = (
+        db.query(MstUser.id, MstUser.role)
+        .filter(
             MstUser.company_id == company_id,
             MstUser.disabled == False,
-            MstUser.is_deleted == False
+            MstUser.is_deleted == False,
         )
-    ).all()
-    
-    # Filter users who have access to this location
-    user_ids = []
-    for user_id, access_data in access_entries:
-        # NULL means access to all locations
-        if access_data is None:
-            user_ids.append(user_id)
+        .all()
+    )
+
+    eligible: set[int] = set()
+
+    for user_id, role in users:
+        if role == "creator":
+            eligible.add(user_id)
             continue
-        
-        # Parse JSON and check if location_id is in access_ids array
-        try:
-            data = json.loads(access_data) if isinstance(access_data, str) else access_data
-            access_ids = data.get('access_ids', []) if isinstance(data, dict) else []
-            if location_id in access_ids:
-                user_ids.append(user_id)
-        except (json.JSONDecodeError, AttributeError, TypeError):
-            continue
-    
-    return list(set(user_ids))  # Remove duplicates
+
+        access_entries = (
+            db.query(TrnAccessControl)
+            .filter(
+                TrnAccessControl.user_id == user_id,
+                TrnAccessControl.disabled == False,
+                TrnAccessControl.is_deleted == False,
+            )
+            .all()
+        )
+        scope = extract_accessible_locations_checkpoints(
+            access_entries,
+            db=db,
+            company_id=company_id,
+            role=role,
+        )
+        if user_can_access_detection(
+            scope["location_ids"],
+            scope["checkpoint_ids"],
+            location_id,
+            checkpoint_id,
+        ):
+            eligible.add(user_id)
+
+    return list(eligible)
 
 
 def create_notification(
@@ -276,48 +288,94 @@ def mark_notifications_as_read(
     return count
 
 
-def get_unread_count(db: Session, user_id: int, company_id: Optional[int] = None) -> int:
-    """
-    Get count of unread notifications for a user.
-    
-    Args:
-        db: Database session
-        user_id: User ID
-        company_id: Company ID (None for all companies - creator only)
-        
-    Returns:
-        Count of unread notifications
-    """
-    # Build base filters
+def _notification_visibility_clause(
+    user_id: int,
+    *,
+    has_all_locations_access: bool,
+    accessible_location_ids: Optional[List[int]],
+    has_all_checkpoints_access: bool,
+    accessible_checkpoint_ids: Optional[List[int]],
+):
+    """SQLAlchemy filter: targeted notifications or in-scope broadcast."""
+    from sqlalchemy import cast, Integer, text
+
+    targeted = MstNotification.user_id == user_id
+
+    if has_all_locations_access and has_all_checkpoints_access:
+        return or_(targeted, MstNotification.user_id.is_(None))
+
+    if not has_all_locations_access and not accessible_location_ids:
+        return targeted
+
+    if (
+        not has_all_checkpoints_access
+        and accessible_checkpoint_ids is not None
+        and len(accessible_checkpoint_ids) == 0
+    ):
+        return targeted
+
+    broadcast_parts = [MstNotification.user_id.is_(None)]
+    if not has_all_locations_access:
+        broadcast_parts.append(MstNotification.location_id.in_(accessible_location_ids))
+    if not has_all_checkpoints_access and accessible_checkpoint_ids:
+        cp_col = cast(
+            MstNotification.context_data.op("->>")(text("'checkpoint_id'")),
+            Integer,
+        )
+        broadcast_parts.append(
+            or_(cp_col.in_(accessible_checkpoint_ids), cp_col.is_(None))
+        )
+    return or_(targeted, and_(*broadcast_parts))
+
+
+def get_unread_count(
+    db: Session,
+    user_id: int,
+    company_id: Optional[int] = None,
+    accessible_location_ids: Optional[List[int]] = None,
+    has_all_locations_access: bool = False,
+    accessible_checkpoint_ids: Optional[List[int]] = None,
+    has_all_checkpoints_access: bool = False,
+) -> int:
+    """Unread count using the same visibility rules as get_user_notifications_with_access."""
     filters = [
         MstNotification.disabled == False,
         MstNotification.is_deleted == False,
         or_(
             MstNotification.expires_at.is_(None),
-            MstNotification.expires_at > datetime.utcnow()
+            MstNotification.expires_at > datetime.utcnow(),
+        ),
+        _notification_visibility_clause(
+            user_id,
+            has_all_locations_access=has_all_locations_access,
+            accessible_location_ids=accessible_location_ids,
+            has_all_checkpoints_access=has_all_checkpoints_access,
+            accessible_checkpoint_ids=accessible_checkpoint_ids,
         ),
         or_(
             MstNotification.user_id == user_id,
-            MstNotification.user_id.is_(None)
+            TrnNotificationTracker.user_id == user_id,
         ),
         or_(
             TrnNotificationTracker.is_read == False,
-            TrnNotificationTracker.is_read.is_(None)
-        )
+            TrnNotificationTracker.is_read.is_(None),
+        ),
     ]
-    
-    # Add company filter if specified (non-creator roles)
     if company_id is not None:
         filters.append(MstNotification.company_id == company_id)
-    
-    count = db.query(func.count(MstNotification.notification_id)).outerjoin(
-        TrnNotificationTracker,
-        and_(
-            MstNotification.notification_id == TrnNotificationTracker.notification_id,
-            TrnNotificationTracker.user_id == user_id
+
+    count = (
+        db.query(func.count(MstNotification.notification_id))
+        .outerjoin(
+            TrnNotificationTracker,
+            and_(
+                MstNotification.notification_id == TrnNotificationTracker.notification_id,
+                TrnNotificationTracker.user_id == user_id,
+            ),
         )
-    ).filter(and_(*filters)).scalar()
-    
+        .filter(and_(*filters))
+        .scalar()
+    )
     return count or 0
 
 
@@ -325,84 +383,54 @@ def get_user_notifications_with_access(
     db: Session,
     user_id: int,
     company_id: Optional[int] = None,
-    accessible_location_ids: List[int] = None,
+    accessible_location_ids: Optional[List[int]] = None,
     has_all_locations_access: bool = False,
+    accessible_checkpoint_ids: Optional[List[int]] = None,
+    has_all_checkpoints_access: bool = False,
     is_read: Optional[bool] = None,
     notification_type: Optional[str] = None,
-    limit: int = 50
+    limit: int = 50,
 ) -> List[tuple]:
-    """
-    Get notifications for a user filtered by access control.
-    
-    Returns:
-    - User-specific notifications (user_id = user_id)
-    - Broadcast notifications for accessible locations (user_id = null, location_id in accessible_location_ids)
-    
-    Args:
-        db: Database session
-        user_id: User ID
-        company_id: Company ID (None for all companies - creator only)
-        accessible_location_ids: List of location IDs user has access to
-        has_all_locations_access: Whether user has access to all locations
-        is_read: Filter by read status (None for all)
-        notification_type: Filter by notification type
-        limit: Maximum number of results
-        
-    Returns:
-        List of (notification, tracker) tuples
-    """
-    # Build base filters
+    """Notifications visible to the user (targeted, or broadcast with tracker + access)."""
+
     filters = [
         MstNotification.disabled == False,
         MstNotification.is_deleted == False,
         or_(
             MstNotification.expires_at.is_(None),
-            MstNotification.expires_at > datetime.utcnow()
-        )
+            MstNotification.expires_at > datetime.utcnow(),
+        ),
     ]
-    
-    # Add company filter if specified (non-creator roles)
+
     if company_id is not None:
         filters.append(MstNotification.company_id == company_id)
-    
-    query = db.query(
-        MstNotification,
-        TrnNotificationTracker
-    ).outerjoin(
+
+    query = db.query(MstNotification, TrnNotificationTracker).outerjoin(
         TrnNotificationTracker,
         and_(
             MstNotification.notification_id == TrnNotificationTracker.notification_id,
-            TrnNotificationTracker.user_id == user_id
-        )
+            TrnNotificationTracker.user_id == user_id,
+        ),
     ).filter(and_(*filters))
-    
-    # Filter by user access:
-    # 1. User-specific notifications (user_id = user_id)
-    # 2. Broadcast notifications for accessible locations
-    if has_all_locations_access:
-        # User has access to all locations - show all broadcast notifications
-        query = query.filter(
-            or_(
-                MstNotification.user_id == user_id,
-                MstNotification.user_id.is_(None)
-            )
+
+    query = query.filter(
+        _notification_visibility_clause(
+            user_id,
+            has_all_locations_access=has_all_locations_access,
+            accessible_location_ids=accessible_location_ids,
+            has_all_checkpoints_access=has_all_checkpoints_access,
+            accessible_checkpoint_ids=accessible_checkpoint_ids,
         )
-    else:
-        # User has limited location access
-        if accessible_location_ids:
-            query = query.filter(
-                or_(
-                    MstNotification.user_id == user_id,
-                    and_(
-                        MstNotification.user_id.is_(None),
-                        MstNotification.location_id.in_(accessible_location_ids)
-                    )
-                )
-            )
-        else:
-            # No location access - only show user-specific notifications
-            query = query.filter(MstNotification.user_id == user_id)
-    
+    )
+
+    # Broadcast alerts: only notifications this user was subscribed to (tracker row)
+    query = query.filter(
+        or_(
+            MstNotification.user_id == user_id,
+            TrnNotificationTracker.user_id == user_id,
+        )
+    )
+
     # Filter by read status
     if is_read is not None:
         if is_read:
