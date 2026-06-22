@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Boolean, Column, DateTime, ForeignKey, String, Text, 
+    Boolean, Column, DateTime, ForeignKey, String, Text,
     func, JSON, SmallInteger, Integer
 )
 from sqlalchemy.orm import relationship
@@ -44,7 +44,10 @@ class MstCamera(Base):
     is_deleted = Column(Boolean, default=False, nullable=False, index=True)
     deleted_at = Column(DateTime, nullable=True)
     deleted_by = Column(String(50), nullable=True) 
-    deployment_type = Column(String(50),nullable=False,index=True)
+    deployment_type = Column(String(50), nullable=False, index=True)
+
+    direction_enabled = Column(Boolean, default=False, nullable=False, server_default="false")
+    direction_config = Column(JSON, nullable=True)
 
     # Relationships
     checkpoint = relationship("MstCheckpoint", back_populates="cameras") 
