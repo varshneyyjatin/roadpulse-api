@@ -18,6 +18,7 @@ class CameraConfigSchema(BaseModel):
     camera_name: str
     user_name: Optional[str] = None
     password: Optional[str] = None
+    directions: Optional[Dict] = None
 
 class CheckpointSchema(BaseModel):
     """Checkpoint representing a monitoring point with associated cameras."""

@@ -40,3 +40,8 @@ class MstUser(Base):
     user_accesses = relationship("TrnAccessControl", foreign_keys="[TrnAccessControl.user_id]", back_populates="user")
     notifications = relationship("MstNotification", back_populates="user")
     notification_read_statuses = relationship("TrnNotificationTracker", back_populates="user")
+    notification_preferences = relationship(
+        "TrnUserNotificationPreferences",
+        back_populates="user",
+        uselist=False,
+    )

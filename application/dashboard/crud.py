@@ -28,6 +28,8 @@ def _empty_summary_counts(location_ids: List[int] | None = None) -> Dict:
         "total_cameras": 0,
         "blacklisted_vehicle_count": 0,
         "multiple_detections_count": 0,
+        "approaching_count": 0,
+        "departing_count": 0,
     }
 
 
@@ -167,6 +169,7 @@ def get_vehicle_logs_with_blacklist(
     is_blacklisted: Optional[bool] = None,
     is_whitelisted: Optional[bool] = None,
     plate_number: Optional[str] = None,
+    direction: Optional[str] = None,
     page: int = 1,
     page_size: int = 50
 ):
@@ -241,11 +244,25 @@ def get_vehicle_logs_with_blacklist(
     if plate_number:
         plate_number_upper = plate_number.strip().upper()
         filters.append(MstVehicle.plate_number == plate_number_upper)
-    
+
+    # Apply direction filter if provided (check root key AND nested Picture.Vehicle.DirectionName)
+    if direction:
+        from sqlalchemy import text as sa_text, or_
+        _nested_dir = (
+            TrnVehicleLog.latest_data
+            .op("->")(sa_text("'Picture'"))
+            .op("->")(sa_text("'Vehicle'"))
+            .op("->>")(sa_text("'DirectionName'"))
+        )
+        filters.append(or_(
+            TrnVehicleLog.latest_data.op("->>")(sa_text("'direction'")) == direction,
+            func.lower(_nested_dir) == direction,
+        ))
+
     # Apply all filters at once
     if filters:
         query = query.filter(and_(*filters))
-    
+
     # IMPORTANT: Filter by checkpoint (which filters by latest location, not first location)
     if checkpoint_ids is not None:
         if len(checkpoint_ids) == 0:
@@ -346,7 +363,36 @@ def get_summary_counts(
         .scalar()
         or 0
     )
-    
+
+    from sqlalchemy import text as sa_text, or_
+
+    def _dir_condition(value: str):
+        """Match direction stored at root key OR nested Picture.Vehicle.DirectionName."""
+        nested = (
+            TrnVehicleLog.latest_data
+            .op("->")(sa_text("'Picture'"))
+            .op("->")(sa_text("'Vehicle'"))
+            .op("->>")(sa_text("'DirectionName'"))
+        )
+        return or_(
+            TrnVehicleLog.latest_data.op("->>")(sa_text("'direction'")) == value,
+            func.lower(nested) == value,
+        )
+
+    approaching_count = (
+        base_query.filter(_dir_condition("in"))
+        .with_entities(func.count())
+        .scalar()
+        or 0
+    )
+
+    departing_count = (
+        base_query.filter(_dir_condition("out"))
+        .with_entities(func.count())
+        .scalar()
+        or 0
+    )
+
     # Total Locations - Simple count from list (no DB query)
     if location_ids is not None and len(location_ids) > 0:
         total_locations = len(location_ids)
@@ -373,7 +419,9 @@ def get_summary_counts(
         "total_locations": total_locations,
         "total_cameras": total_cameras,
         "blacklisted_vehicle_count": blacklisted_count,
-        "multiple_detections_count": multiple_detections_count
+        "multiple_detections_count": multiple_detections_count,
+        "approaching_count": approaching_count,
+        "departing_count": departing_count,
     }
 
 
@@ -386,7 +434,8 @@ def get_vehicle_logs_count(
     end_date = None,
     is_blacklisted: Optional[bool] = None,
     is_whitelisted: Optional[bool] = None,
-    plate_number: Optional[str] = None
+    plate_number: Optional[str] = None,
+    direction: Optional[str] = None,
 ) -> int:
     """
     Get total count of vehicle logs matching the filters.
@@ -440,7 +489,20 @@ def get_vehicle_logs_count(
             query = query.filter(
                 (MstWatchlist.is_whitelisted == False) | (MstWatchlist.is_whitelisted.is_(None))
             )
-    
+
+    if direction:
+        from sqlalchemy import text as sa_text, or_
+        _nested_dir = (
+            TrnVehicleLog.latest_data
+            .op("->")(sa_text("'Picture'"))
+            .op("->")(sa_text("'Vehicle'"))
+            .op("->>")(sa_text("'DirectionName'"))
+        )
+        query = query.filter(or_(
+            TrnVehicleLog.latest_data.op("->>")(sa_text("'direction'")) == direction,
+            func.lower(_nested_dir) == direction,
+        ))
+
     # If plate_number is provided, count history_data entries instead of log records
     if plate_number:
         logs = query.all()
@@ -468,6 +530,7 @@ def get_vehicle_logs_with_blacklist_expanded(
     is_blacklisted: Optional[bool] = None,
     is_whitelisted: Optional[bool] = None,
     plate_number: Optional[str] = None,
+    direction: Optional[str] = None,
     page: int = 1,
     page_size: int = 50
 ):
@@ -548,7 +611,20 @@ def get_vehicle_logs_with_blacklist_expanded(
             query = query.filter(
                 (MstWatchlist.is_whitelisted == False) | (MstWatchlist.is_whitelisted.is_(None))
             )
-    
+
+    if direction:
+        from sqlalchemy import or_
+        _nested_dir = (
+            TrnVehicleLog.latest_data
+            .op("->")(text("'Picture'"))
+            .op("->")(text("'Vehicle'"))
+            .op("->>")(text("'DirectionName'"))
+        )
+        query = query.filter(or_(
+            TrnVehicleLog.latest_data.op("->>")(text("'direction'")) == direction,
+            func.lower(_nested_dir) == direction,
+        ))
+
     query = query.order_by(_latest_detection_time().desc().nullslast())
     logs = query.all()
 

@@ -143,6 +143,66 @@ def get_cameras_by_locations(db: Session, location_ids: List[int]) -> List[tuple
     return cameras
 
 
+def get_camera_direction_settings(
+    db: Session, camera_id: int, user_id: int, company_id: int, role: str
+) -> tuple:
+    """
+    Fetch a camera's direction settings, verifying the caller has access to its location.
+
+    Returns:
+        (MstCamera, MstLocation) tuple, or raises ValueError if not found / no access.
+    """
+    location_ids = get_user_assigned_locations(db, user_id, company_id, role)
+
+    result = (
+        db.query(MstCamera, MstLocation)
+        .join(MstLocation, MstCamera.location_id == MstLocation.location_id)
+        .filter(
+            and_(
+                MstCamera.camera_id == camera_id,
+                MstCamera.is_deleted == False,
+                MstCamera.location_id.in_(location_ids),
+            )
+        )
+        .first()
+    )
+
+    if not result:
+        raise ValueError(f"Camera {camera_id} not found or not accessible")
+
+    return result
+
+
+def update_camera_direction_settings(
+    db: Session,
+    camera_id: int,
+    direction_enabled: bool,
+    direction_config: Optional[Dict[str, Any]],
+    username: str,
+) -> MstCamera:
+    """
+    Update direction_enabled and (optionally) direction_config for a camera.
+
+    direction_config is only written when explicitly provided (not None),
+    so disabling direction tracking never clears a previously saved config.
+    """
+    camera = db.query(MstCamera).filter(
+        and_(MstCamera.camera_id == camera_id, MstCamera.is_deleted == False)
+    ).first()
+
+    if not camera:
+        raise ValueError(f"Camera {camera_id} not found")
+
+    camera.direction_enabled = direction_enabled
+    if direction_config is not None:
+        camera.direction_config = direction_config
+    camera.updated_by = username
+
+    db.commit()
+    db.refresh(camera)
+    return camera
+
+
 def upsert_camera(db: Session, camera_data: Dict[str, Any], username: str) -> MstCamera:
     """
     Create or update a camera.

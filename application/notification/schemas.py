@@ -1,5 +1,5 @@
 """Schemas for notification API."""
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -8,9 +8,17 @@ from enum import Enum
 class NotificationTypeEnum(str, Enum):
     blacklist_alert = "blacklist_alert"
     whitelist_alert = "whitelist_alert"
+    unlisted_alert = "unlisted_alert"
+    watchlist_alert = "watchlist_alert"
     feature_launch = "feature_launch"
     system_alert = "system_alert"
     watchlist_change = "watchlist_change"
+
+
+class AlertCategoryEnum(str, Enum):
+    blacklist = "blacklist"
+    whitelist = "whitelist"
+    unlisted = "unlisted"
 
 
 class PriorityEnum(str, Enum):
@@ -57,4 +65,31 @@ class MarkAsReadRequest(BaseModel):
 class GetNotificationsRequest(BaseModel):
     is_read: Optional[bool] = Field(default=None, description="Filter by read status (null for all)")
     notification_type: Optional[NotificationTypeEnum] = Field(default=None, description="Filter by type")
+    alert_category: Optional[AlertCategoryEnum] = Field(
+        default=None,
+        description="Filter by alert category (blacklist, whitelist, unlisted)",
+    )
     limit: int = Field(default=50, ge=1, le=100, description="Maximum number of notifications")
+
+
+class NotificationPreferencesResponse(BaseModel):
+    alert_blacklist: bool
+    alert_whitelist: bool
+    alert_unlisted: bool
+
+    class Config:
+        from_attributes = True
+
+
+class UpdateNotificationPreferencesRequest(BaseModel):
+    alert_blacklist: bool = Field(..., description="Receive blacklist vehicle alerts")
+    alert_whitelist: bool = Field(..., description="Receive whitelist vehicle alerts")
+    alert_unlisted: bool = Field(..., description="Receive unlisted vehicle alerts")
+
+    @model_validator(mode="after")
+    def _at_least_one_enabled(self) -> "UpdateNotificationPreferencesRequest":
+        if not (self.alert_blacklist or self.alert_whitelist or self.alert_unlisted):
+            raise ValueError(
+                "At least one alert type must be enabled (blacklist, whitelist, or unlisted)."
+            )
+        return self

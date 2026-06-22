@@ -1,8 +1,19 @@
 """Schemas for configuration API."""
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
+
+
+class DirectionItemConfig(BaseModel):
+    enable: bool = True
+    loi: List[List[float]] = Field(default_factory=list)
+    name: str
+
+
+class DirectionConfig(BaseModel):
+    approaching: DirectionItemConfig
+    departing: DirectionItemConfig
 
 
 class ScopeEnum(str, Enum):
@@ -45,6 +56,32 @@ class CameraResponse(BaseModel):
     fps: Optional[int]
     deployment_type: str
     disabled: bool
+    direction_enabled: bool
+    direction_config: Optional[DirectionConfig] = None
+
+    class Config:
+        from_attributes = True
+
+
+class DirectionSettingsUpdateRequest(BaseModel):
+    direction_enabled: bool
+    direction_config: Optional[DirectionConfig] = None
+
+    @model_validator(mode="after")
+    def validate_config(self) -> "DirectionSettingsUpdateRequest":
+        if self.direction_enabled and self.direction_config is None:
+            raise ValueError("direction_config is required when direction_enabled is true")
+        return self
+
+
+class DirectionSettingsResponse(BaseModel):
+    camera_id: int
+    camera_name: Optional[str]
+    device_id: str
+    location_id: int
+    location_name: str
+    direction_enabled: bool
+    direction_config: Optional[DirectionConfig] = None
 
     class Config:
         from_attributes = True
@@ -67,19 +104,21 @@ class CameraUpsertRequest(BaseModel):
     loi: Optional[Dict[str, Any]] = None
     disabled: bool = False
     remarks: Optional[str] = None
-    
-    @classmethod
-    def model_validate(cls, value):
-        obj = super().model_validate(value)
-        
-        # Validate that exactly one of device_id or box_id is provided
-        has_device_id = obj.device_id is not None
-        has_box_id = obj.box_id is not None
-        
+    direction_enabled: bool = False
+    direction_config: Optional[DirectionConfig] = None
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "CameraUpsertRequest":
+        has_device_id = self.device_id is not None
+        has_box_id = self.box_id is not None
+
         if not has_device_id and not has_box_id:
             raise ValueError("Either device_id or box_id must be provided")
-        
+
         if has_device_id and has_box_id:
             raise ValueError("Only one of device_id or box_id should be provided, not both")
-        
-        return obj
+
+        if self.direction_enabled and self.direction_config is None:
+            raise ValueError("direction_config is required when direction_enabled is true")
+
+        return self

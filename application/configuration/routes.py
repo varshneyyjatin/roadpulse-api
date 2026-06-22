@@ -4,10 +4,118 @@ from sqlalchemy.orm import Session
 from application.database.session import get_db
 from application.auth.utils import get_current_user
 from application.configuration import crud, schemas
+from application.database.models.location import MstLocation
 from application.helpers.logger import get_logger
 
 logger = get_logger("configuration")
 router = APIRouter(prefix="/configuration", tags=["Configuration"])
+
+def _require_creator(current_user) -> None:
+    """Raise 403 if the caller is not a creator."""
+    if current_user.role != "creator":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Creator users can access direction settings",
+        )
+
+
+@router.get("/direction-settings/{camera_id}", response_model=schemas.DirectionSettingsResponse)
+def get_direction_settings(
+    camera_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Fetch direction settings for a specific camera.
+    Restricted to Creator users only.
+    """
+    _require_creator(current_user)
+
+    try:
+        camera, location = crud.get_camera_direction_settings(
+            db, camera_id, current_user.user_id, current_user.company_id, current_user.role
+        )
+        return {
+            "camera_id": camera.camera_id,
+            "camera_name": camera.camera_name,
+            "device_id": camera.device_id,
+            "location_id": location.location_id,
+            "location_name": location.location_name,
+            "direction_enabled": camera.direction_enabled,
+            "direction_config": camera.direction_config,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        logger.error(
+            f"Get Direction Settings Failed :: CameraID -> {camera_id} :: Error -> {str(e)}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch direction settings: {str(e)}",
+        )
+
+
+@router.put("/direction-settings/{camera_id}", response_model=schemas.DirectionSettingsResponse)
+def update_direction_settings(
+    camera_id: int,
+    request: schemas.DirectionSettingsUpdateRequest = Body(...),
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Update direction settings for a specific camera.
+    Restricted to Creator users only.
+    Disabling direction tracking does NOT clear the existing configuration.
+    """
+    _require_creator(current_user)
+
+    logger.info(
+        f"Direction Settings Update :: UserID -> {current_user.user_id} :: "
+        f"CameraID -> {camera_id} :: Enabled -> {request.direction_enabled}"
+    )
+
+    try:
+        # Verify access before updating
+        crud.get_camera_direction_settings(
+            db, camera_id, current_user.user_id, current_user.company_id, current_user.role
+        )
+
+        direction_config_dict = (
+            request.direction_config.model_dump() if request.direction_config else None
+        )
+
+        camera = crud.update_camera_direction_settings(
+            db, camera_id, request.direction_enabled, direction_config_dict, current_user.username
+        )
+
+        location = db.query(MstLocation).filter_by(location_id=camera.location_id).first()
+
+        logger.info(
+            f"Direction Settings Update Success :: CameraID -> {camera_id} :: "
+            f"UserID -> {current_user.user_id}"
+        )
+
+        return {
+            "camera_id": camera.camera_id,
+            "camera_name": camera.camera_name,
+            "device_id": camera.device_id,
+            "location_id": camera.location_id,
+            "location_name": location.location_name if location else "",
+            "direction_enabled": camera.direction_enabled,
+            "direction_config": camera.direction_config,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        logger.error(
+            f"Direction Settings Update Failed :: CameraID -> {camera_id} :: Error -> {str(e)}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update direction settings: {str(e)}",
+        )
+
 
 @router.post("/camera")
 def upsert_camera(

@@ -82,6 +82,10 @@ class VehicleLogsRequest(BaseModel):
         default=None,
         description="Filter by whitelist status. None = include all.",
     )
+    direction: Optional[str] = Field(
+        default=None,
+        description="Filter by detection direction ('in' or 'out'). Only applies for cameras with direction tracking enabled.",
+    )
     plate_number: Optional[str] = Field(
         default=None,
         min_length=1,

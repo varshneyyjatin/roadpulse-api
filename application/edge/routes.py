@@ -17,7 +17,6 @@ router = APIRouter(prefix="/edge", tags=["EdgeBox"])
 
 _DETECTION_TS_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f")
 
-
 def _parse_detection_timestamp(value: str) -> datetime:
     """Parse edge payload timestamp into a timezone-naive datetime for DB columns."""
     for fmt in _DETECTION_TS_FORMATS:
@@ -113,7 +112,8 @@ def get_company_details_by_mac(
                     loi=camera.loi,
                     camera_name=camera.camera_name or "",
                     user_name=camera.username,
-                    password=camera.password_hash
+                    password=camera.password_hash,
+                    directions=camera.direction_config if camera.direction_enabled else None,
                 )
                 for camera in cameras
             ]
@@ -207,10 +207,14 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
     from application.database.models.transactions.vehicle_log import TrnVehicleLog
     from application.database.models.checkpoint import MstCheckpoint
     from application.database.models.location import MstLocation
-    from application.notification.utils import send_watchlist_alert
+    from application.notification.utils import (
+        resolve_detection_alert_category,
+        send_detection_alert,
+    )
     from sqlalchemy.exc import SQLAlchemyError
     
     logger.info(f"Vehicle Detection :: PlateNumber -> {payload.plate_number} :: Timestamp -> {payload.timestamp}")
+    logger.info(f"Vehicle Detection :: Full Payload -> {payload.model_dump()}")
     
     try:
         # Step 1: Get or create vehicle
@@ -227,7 +231,9 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
             db.commit()
             db.refresh(vehicle)
             logger.info(f"Vehicle Created :: PlateNumber -> {plate_number} :: VehicleID -> {vehicle.vehicle_id}")
-        
+        else:
+            logger.info(f"Vehicle Found :: PlateNumber -> {plate_number} :: VehicleID -> {vehicle.vehicle_id} :: VehicleType -> {vehicle.vehicle_type} :: Disabled -> {vehicle.disabled}")
+
         # Step 2: Check watchlist status
         watchlist_entry = db.query(MstWatchlist).filter(
             MstWatchlist.vehicle_id == vehicle.vehicle_id,
@@ -239,7 +245,13 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
         is_whitelisted = watchlist_entry.is_whitelisted if watchlist_entry else False
         watchlist_id = watchlist_entry.id if watchlist_entry else None
         
-        logger.info(f"Watchlist Check :: VehicleID -> {vehicle.vehicle_id} :: Blacklisted -> {is_blacklisted} :: Whitelisted -> {is_whitelisted}")
+        if watchlist_entry:
+            logger.info(
+                f"Watchlist Check :: VehicleID -> {vehicle.vehicle_id} :: WatchlistID -> {watchlist_id} "
+                f":: Blacklisted -> {is_blacklisted} :: Whitelisted -> {is_whitelisted}"
+            )
+        else:
+            logger.info(f"Watchlist Check :: VehicleID -> {vehicle.vehicle_id} :: No watchlist entry found")
         
         # Step 3: Create or update vehicle log (one row per vehicle + location + day)
         log_date = payload.timestamp.split(" ")[0]
@@ -257,6 +269,15 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
         data_with_checkpoint = payload.data.copy()
         if payload.checkpoint_id:
             data_with_checkpoint["checkpoint_id"] = payload.checkpoint_id
+
+        # Extract direction from root-level or Picture.Vehicle.DirectionName, normalize to lowercase
+        dir_raw = data_with_checkpoint.get("direction") or (
+            data_with_checkpoint.get("Picture", {})
+            .get("Vehicle", {})
+            .get("DirectionName", "")
+        )
+        if dir_raw and isinstance(dir_raw, str):
+            data_with_checkpoint["direction"] = dir_raw.strip().lower()
         
         detection_ts = _parse_detection_timestamp(payload.timestamp)
 
@@ -271,7 +292,11 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
             db.commit()
             db.refresh(existing_log)
             
-            logger.info(f"Vehicle Log Updated :: VehicleID -> {vehicle.vehicle_id} :: LogID -> {existing_log.log_id}")
+            logger.info(
+                f"Vehicle Log Updated :: VehicleID -> {vehicle.vehicle_id} :: LogID -> {existing_log.log_id} "
+                f":: FirstSeen -> {existing_log.first_seen} :: LastSeen -> {existing_log.last_seen} "
+                f":: HistoryCount -> {len(existing_log.history_data)} :: LatestData -> {existing_log.latest_data}"
+            )
             log_id = existing_log.log_id
             log_status = "updated"
         else:
@@ -292,75 +317,78 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
             db.commit()
             db.refresh(new_log)
             
-            logger.info(f"Vehicle Log Created :: VehicleID -> {vehicle.vehicle_id} :: LogID -> {new_log.log_id}")
+            logger.info(
+                f"Vehicle Log Created :: VehicleID -> {vehicle.vehicle_id} :: LogID -> {new_log.log_id} "
+                f":: FirstSeen -> {new_log.first_seen} :: LastSeen -> {new_log.last_seen} "
+                f":: LatestData -> {new_log.latest_data}"
+            )
             log_id = new_log.log_id
             log_status = "created"
         
-        # Step 4: Send notification (every time for watchlist entries)
+        # Step 4: Send notification (category + user preferences + access)
         notification_sent = False
         notification_count = None
-        
-        if watchlist_entry and (is_blacklisted or is_whitelisted):
-            # Get checkpoint and location details
-            checkpoint_name = None
-            company_id = None
-            
-            # Get checkpoint_id from data_with_checkpoint (priority) or payload
-            checkpoint_id_to_use = data_with_checkpoint.get("checkpoint_id") or payload.checkpoint_id
-            
-            if checkpoint_id_to_use:
-                checkpoint = db.query(MstCheckpoint).filter(
-                    MstCheckpoint.checkpoint_id == checkpoint_id_to_use
-                ).first()
-                if checkpoint:
-                    checkpoint_name = checkpoint.name
-            
-            location = db.query(MstLocation).filter(
-                MstLocation.location_id == payload.location_id
+
+        checkpoint_name = None
+        company_id = None
+        checkpoint_id_to_use = data_with_checkpoint.get("checkpoint_id") or payload.checkpoint_id
+
+        if checkpoint_id_to_use:
+            checkpoint = db.query(MstCheckpoint).filter(
+                MstCheckpoint.checkpoint_id == checkpoint_id_to_use
             ).first()
-            
-            location_name = None
-            if location:
-                company_id = location.company_id
-                location_name = location.location_name
-            
-            if company_id:
-                try:
-                    # Extract vehicle and plate images from data
-                    picture_data = data_with_checkpoint.get("Picture", {})
-                    vehicle_image = picture_data.get("VehiclePic", {}).get("Content")
-                    plate_image = picture_data.get("CutoutPic", {}).get("Content")
-                    
-                    logger.info(
-                        f"Image Extraction :: VehicleID -> {vehicle.vehicle_id} :: "
-                        f"VehicleImage -> {vehicle_image} :: PlateImage -> {plate_image}"
-                    )
-                    
-                    notification_count = send_watchlist_alert(
-                        db=db,
-                        company_id=company_id,
-                        location_id=payload.location_id,
-                        location_name=location_name,
-                        checkpoint_id=checkpoint_id_to_use,
-                        checkpoint_name=checkpoint_name,
-                        vehicle_id=vehicle.vehicle_id,
-                        plate_number=vehicle.plate_number,
-                        is_blacklisted=is_blacklisted,
-                        is_whitelisted=is_whitelisted,
-                        timestamp=payload.timestamp,
-                        vehicle_image=vehicle_image,
-                        plate_image=plate_image
-                    )
-                    notification_sent = True
-                    logger.info(
-                        f"Notification Sent :: VehicleID -> {vehicle.vehicle_id} :: "
-                        f"Count -> {notification_count}"
-                    )
-                except Exception as e:
-                    logger.error(f"Notification Failed :: VehicleID -> {vehicle.vehicle_id} :: Error -> {str(e)}")
+            if checkpoint:
+                checkpoint_name = checkpoint.name
+
+        location = db.query(MstLocation).filter(
+            MstLocation.location_id == payload.location_id
+        ).first()
+
+        location_name = None
+        if location:
+            company_id = location.company_id
+            location_name = location.location_name
+
+        if company_id:
+            try:
+                picture_data = data_with_checkpoint.get("Picture", {})
+                vehicle_image = picture_data.get("VehiclePic", {}).get("Content")
+                plate_image = picture_data.get("CutoutPic", {}).get("Content")
+
+                alert_category = resolve_detection_alert_category(
+                    is_blacklisted=is_blacklisted,
+                    is_whitelisted=is_whitelisted,
+                    has_watchlist_entry=watchlist_entry is not None,
+                )
+
+                notification_count = send_detection_alert(
+                    db=db,
+                    company_id=company_id,
+                    location_id=payload.location_id,
+                    location_name=location_name,
+                    checkpoint_id=checkpoint_id_to_use,
+                    checkpoint_name=checkpoint_name,
+                    vehicle_id=vehicle.vehicle_id,
+                    plate_number=vehicle.plate_number,
+                    alert_category=alert_category,
+                    is_blacklisted=is_blacklisted,
+                    is_whitelisted=is_whitelisted,
+                    timestamp=payload.timestamp,
+                    vehicle_image=vehicle_image,
+                    plate_image=plate_image,
+                )
+                notification_sent = notification_count > 0
+                logger.info(
+                    f"Notification Sent :: VehicleID -> {vehicle.vehicle_id} :: "
+                    f"Category -> {alert_category} :: Count -> {notification_count}"
+                )
+            except Exception as e:
+                logger.error(
+                    f"Notification Failed :: VehicleID -> {vehicle.vehicle_id} :: Error -> {str(e)}"
+                )
         
         # Return combined response
-        return VehicleDetectionResponse(
+        response = VehicleDetectionResponse(
             vehicle_id=vehicle.vehicle_id,
             plate_number=vehicle.plate_number,
             vehicle_type=vehicle.vehicle_type,
@@ -372,6 +400,8 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
             notification_sent=notification_sent,
             notification_count=notification_count
         )
+        logger.info(f"Vehicle Detection :: Final Response -> {response.model_dump()}")
+        return response
         
     except SQLAlchemyError as e:
         db.rollback()

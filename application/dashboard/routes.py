@@ -211,6 +211,7 @@ def get_vehicle_logs(
         is_blacklisted=request.is_blacklisted,
         is_whitelisted=request.is_whitelisted,
         plate_number=request.plate_number if use_expanded_pagination else None,
+        direction=request.direction,
     )
 
     total_pages = (
@@ -231,6 +232,7 @@ def get_vehicle_logs(
             is_blacklisted=request.is_blacklisted,
             is_whitelisted=request.is_whitelisted,
             plate_number=request.plate_number,
+            direction=request.direction,
             page=request.page,
             page_size=request.page_size,
         )
@@ -245,6 +247,7 @@ def get_vehicle_logs(
             is_blacklisted=request.is_blacklisted,
             is_whitelisted=request.is_whitelisted,
             plate_number=None,
+            direction=request.direction,
             page=request.page,
             page_size=request.page_size,
         )
@@ -288,6 +291,8 @@ def get_vehicle_logs(
         "total_cameras": summary["total_cameras"],
         "blacklisted_vehicle_count": summary["blacklisted_vehicle_count"],
         "multiple_detections_count": summary["multiple_detections_count"],
+        "approaching_count": summary.get("approaching_count", 0),
+        "departing_count": summary.get("departing_count", 0),
         "pagination": {
             "page": request.page,
             "page_size": request.page_size,
@@ -359,6 +364,26 @@ def _vehicle_type(picture_data: dict) -> str | None:
         return None
     return picture_data.get("Vehicle", {}).get("VehicleType")
 
+def _extract_direction(data: dict | None) -> str | None:
+    """Return normalized lowercase direction from root key or Picture.Vehicle.DirectionName."""
+    if not data:
+        return None
+    # Root-level key set by edge normalization (fastest path)
+    d = data.get("direction")
+    if d and isinstance(d, str) and d.strip():
+        return d.strip().lower()
+    # Fallback: nested Picture.Vehicle.DirectionName (raw edge payload)
+    # Use `or {}` so a null value doesn't cause AttributeError
+    try:
+        pic = data.get("Picture") or {}
+        veh = pic.get("Vehicle") or {}
+        d = veh.get("DirectionName")
+        if d and isinstance(d, str) and d.strip():
+            return d.strip().lower()
+    except (AttributeError, TypeError):
+        pass
+    return None
+
 def _build_result(
     db: Session,
     use_expanded: bool,
@@ -403,6 +428,7 @@ def _build_result(
                 "latest_data_number_plate_image": plate_img,
                 "is_multiple_times": ed["total_detections"] > 1,
                 "is_revised": bool(log.is_revised),
+                "direction": _extract_direction(history_entry),
                 "timeline": [],
             }
             if include_vehicle_type:
@@ -439,6 +465,7 @@ def _build_result(
                         "time": ep.get("SnapInfo", {}).get("SnapTime", ""),
                         "vehicle_image": v_img,
                         "number_plate_image": p_img,
+                        "direction": _extract_direction(entry),
                     }
                     if include_vehicle_type:
                         tl_row["vehicle_type"] = _vehicle_type(ep)
@@ -459,6 +486,7 @@ def _build_result(
                 "latest_data_number_plate_image": latest_plate_img,
                 "is_multiple_times": len(log.history_data) > 1 if log.history_data else False,
                 "is_revised": bool(log.is_revised),
+                "direction": _extract_direction(log.latest_data),
                 "timeline": timeline,
             }
 
@@ -679,6 +707,7 @@ def _stream_excel_report(
             is_blacklisted=request.is_blacklisted,
             is_whitelisted=request.is_whitelisted,
             plate_number=request.plate_number,
+            direction=request.direction,
             page=1,
             page_size=_BIG_PAGE,
         )
@@ -717,6 +746,7 @@ def _stream_excel_report(
                 "plate_image_url":  presigned.get(p_img, "") if p_img else "",
                 "blacklist":        "Yes" if log.is_blacklisted else "No",
                 "whitelist":        "Yes" if log.is_whitelisted else "No",
+                "direction":        _extract_direction(entry) or "",
             })
 
     else:
@@ -730,6 +760,7 @@ def _stream_excel_report(
             is_blacklisted=request.is_blacklisted,
             is_whitelisted=request.is_whitelisted,
             plate_number=None,
+            direction=request.direction,
             page=1,
             page_size=_BIG_PAGE,
         )
@@ -761,6 +792,7 @@ def _stream_excel_report(
                 "plate_image_url":  presigned.get(p_img, "") if p_img else "",
                 "blacklist":        "Yes" if log.is_blacklisted else "No",
                 "whitelist":        "Yes" if log.is_whitelisted else "No",
+                "direction":        _extract_direction(log.latest_data) or "",
             })
 
     t_db = time_module.perf_counter()
@@ -769,7 +801,14 @@ def _stream_excel_report(
         len(excel_data), (t_db - t_start) * 1000,
     )
 
-    buf = generate_excel_report(excel_data, start_dt, end_dt)
+    has_direction_data = any(r.get("direction") for r in excel_data)
+    logger.info(
+        "ExcelReport :: has_direction_data=%s direction_values=%s",
+        has_direction_data,
+        list({r["direction"] for r in excel_data if r.get("direction")}),
+    )
+
+    buf = generate_excel_report(excel_data, start_dt, end_dt, has_direction=has_direction_data)
 
     t_end = time_module.perf_counter()
     filename = f"vehicle_logs_{request.start_date_only}_{request.end_date_only}.xlsx"
@@ -801,6 +840,7 @@ def generate_excel_report(
     data: list,
     start_date: date | datetime | None = None,
     end_date: date | datetime | None = None,
+    has_direction: bool = True,
 ) -> io.BytesIO:
     """
     Build a production-quality .xlsx workbook from vehicle-log dicts.
@@ -866,8 +906,12 @@ def generate_excel_report(
         bottom=Side(style="thin",color="BDC3C7"),
     )
 
+    # ── Column layout ─────────────────────────────────────────────────────
+    n_cols   = 9 if has_direction else 8
+    last_col = "I" if has_direction else "H"
+
     # ── Title row (row 1) ─────────────────────────────────────────────────
-    ws.merge_cells("A1:H1")
+    ws.merge_cells(f"A1:{last_col}1")
     c = ws["A1"]
     c.value = "ROADPULSE – Vehicle Detection Report"
     c.font  = Font(name="Arial", bold=True, size=18, color="FFFFFF")
@@ -876,7 +920,7 @@ def generate_excel_report(
     ws.row_dimensions[1].height = 40
 
     # ── Date-range subtitle (row 2) ───────────────────────────────────────
-    ws.merge_cells("A2:H2")
+    ws.merge_cells(f"A2:{last_col}2")
     c = ws["A2"]
 
     def _fmt(d) -> str:
@@ -902,17 +946,19 @@ def generate_excel_report(
     ws.row_dimensions[2].height = 25
 
     # ── Column headers (row 3) ────────────────────────────────────────────
-    # 8 columns: A–H
     headers = [
         "Location Name",    # A
         "Checkpoint Name",  # B
         "Date",             # C
         "Time",             # D
         "Plate Number",     # E
-        "Plate Image",      # F  ← number-plate crop
+        "Plate Image",      # F
         "Blacklist",        # G
         "Whitelist",        # H
     ]
+    if has_direction:
+        headers.append("Direction")  # I (only when direction data exists)
+
     header_fill  = PatternFill(start_color="34495E", end_color="34495E", fill_type="solid")
     header_font  = Font(name="Arial", bold=True, color="FFFFFF", size=11)
     header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -927,17 +973,19 @@ def generate_excel_report(
 
     ws.row_dimensions[3].height = 30
 
-    # Column widths (characters).  F and G are wider to accommodate images.
+    # Column widths (characters).
     col_widths = {
         "A": 22,   # Location Name
         "B": 22,   # Checkpoint Name
         "C": 13,   # Date
         "D": 10,   # Time
         "E": 16,   # Plate Number
-        "F": 22,   # Plate Image   — ~160px wide image
+        "F": 22,   # Plate Image
         "G": 11,   # Blacklist
         "H": 11,   # Whitelist
     }
+    if has_direction:
+        col_widths["I"] = 14  # Direction
     for col, width in col_widths.items():
         ws.column_dimensions[col].width = width
 
@@ -950,6 +998,9 @@ def generate_excel_report(
     _ROW_HEIGHT_PT = _ROW_HEIGHT_PX * 0.75    # px → pt (approximate)
 
     missing_images = 0
+    # Pre-compute column sets (constant across all rows)
+    _styled_cols   = {5, 7, 8} | ({9} if has_direction else set())
+    _coloured_cols = {7, 8}    | ({9} if has_direction else set())
 
     for idx, record in enumerate(data):
         row = idx + 4
@@ -1007,23 +1058,38 @@ def generate_excel_report(
             wl_cell.value = "No"
             wl_cell.font  = Font(name="Arial", size=10, color="7F8C8D")
 
+        # ── Direction cell (column I, only when direction data exists) ───
+        if has_direction:
+            dir_value = record.get("direction", "")
+            dir_cell = ws.cell(row=row, column=9)
+            if dir_value == "in":
+                dir_cell.value = "IN"
+                dir_cell.font  = Font(name="Arial", bold=True, size=10, color="1A5276")
+                dir_cell.fill  = PatternFill(start_color="D6EAF8", end_color="D6EAF8", fill_type="solid")
+            elif dir_value == "out":
+                dir_cell.value = "OUT"
+                dir_cell.font  = Font(name="Arial", bold=True, size=10, color="784212")
+                dir_cell.fill  = PatternFill(start_color="FAE5D3", end_color="FAE5D3", fill_type="solid")
+            else:
+                dir_cell.value = "—"
+                dir_cell.font  = Font(name="Arial", size=10, color="7F8C8D")
+
         # ── Common cell styling ───────────────────────────────────────
         row_fill = even_fill if row % 2 == 0 else odd_fill
         ws.row_dimensions[row].height = _ROW_HEIGHT_PT
 
-        for col in range(1, 9):
+        for col in range(1, n_cols + 1):
             cell = ws.cell(row=row, column=col)
-            if col not in (5, 7, 8):    # plate number, blacklist, whitelist already styled
+            if col not in _styled_cols:
                 cell.font = Font(name="Arial", size=10)
             cell.alignment = Alignment(horizontal="center", vertical="center")
             cell.border = thin_border
-            # Don't override the coloured fills on blacklist/whitelist columns
-            if col not in (7, 8):
+            if col not in _coloured_cols:
                 cell.fill = row_fill
 
     # ── Footer row ────────────────────────────────────────────────────────
     footer_row = len(data) + 4
-    ws.merge_cells(f"A{footer_row}:H{footer_row}")
+    ws.merge_cells(f"A{footer_row}:{last_col}{footer_row}")
     f_cell = ws.cell(row=footer_row, column=1)
     f_cell.value = (
         f"Total Records: {len(data)} | "

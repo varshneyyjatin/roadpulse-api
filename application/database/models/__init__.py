@@ -18,3 +18,4 @@ from .transactions.access_control import TrnAccessControl
 from .transactions.subscription import TrnSubscription, TrnSubscriptionHistory
 from .transactions.global_feature_launch import TrnGlobalLaunch
 from .transactions.notification_tracker import TrnNotificationTracker
+from .transactions.user_notification_preferences import TrnUserNotificationPreferences

@@ -97,6 +97,57 @@ def _format_notifications_with_presigned_urls(notifications: list) -> list:
     return result
 
 
+def _enum_value(value) -> Optional[str]:
+    return value.value if value is not None else None
+
+
+@router.get("/preferences", response_model=schemas.NotificationPreferencesResponse)
+def get_notification_preferences(
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Get current user's vehicle alert preferences."""
+    prefs = crud.get_or_create_notification_preferences(db, current_user.user_id)
+    return schemas.NotificationPreferencesResponse(
+        alert_blacklist=prefs.alert_blacklist,
+        alert_whitelist=prefs.alert_whitelist,
+        alert_unlisted=prefs.alert_unlisted,
+    )
+
+
+@router.put("/preferences", response_model=schemas.NotificationPreferencesResponse)
+def update_notification_preferences(
+    request: schemas.UpdateNotificationPreferencesRequest = Body(...),
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Update vehicle alert preferences (at least one type must stay enabled)."""
+    try:
+        prefs = crud.update_notification_preferences(
+            db,
+            current_user.user_id,
+            alert_blacklist=request.alert_blacklist,
+            alert_whitelist=request.alert_whitelist,
+            alert_unlisted=request.alert_unlisted,
+        )
+        return schemas.NotificationPreferencesResponse(
+            alert_blacklist=prefs.alert_blacklist,
+            alert_whitelist=prefs.alert_whitelist,
+            alert_unlisted=prefs.alert_unlisted,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(
+            f"Update Preferences Failed :: UserID -> {current_user.user_id} :: Error -> {e}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update notification preferences",
+        )
+
+
 @router.post("/", response_model=schemas.NotificationResponse)
 def create_notification(
     request: schemas.CreateNotificationRequest = Body(...),
@@ -202,7 +253,8 @@ def get_notifications(
             accessible_checkpoint_ids=scope["accessible_checkpoint_ids"],
             has_all_checkpoints_access=scope["has_all_checkpoints_access"],
             is_read=request.is_read,
-            notification_type=request.notification_type,
+            notification_type=_enum_value(request.notification_type),
+            alert_category=_enum_value(request.alert_category),
             limit=request.limit,
         )
         result = _format_notifications_with_presigned_urls(notifications)
@@ -307,6 +359,7 @@ def get_unread_count(
 def get_my_notifications(
     is_read: Optional[bool] = None,
     notification_type: Optional[str] = None,
+    alert_category: Optional[schemas.AlertCategoryEnum] = None,
     limit: int = 50,
     nav_notification: bool = False,
     current_user=Depends(get_current_user),
@@ -318,6 +371,7 @@ def get_my_notifications(
     Query Parameters:
     - is_read: Filter by read status (optional)
     - notification_type: Filter by notification type (optional)
+    - alert_category: Filter by blacklist / whitelist / unlisted (optional)
     - limit: Maximum number of results (default: 50)
     - nav_notification: If true, returns minimal data (notification_type, title, message only)
     
@@ -342,6 +396,7 @@ def get_my_notifications(
                 has_all_checkpoints_access=scope["has_all_checkpoints_access"],
                 is_read=False,
                 notification_type=notification_type,
+                alert_category=_enum_value(alert_category),
                 limit=3,
             )
             result = [
@@ -381,6 +436,7 @@ def get_my_notifications(
             has_all_checkpoints_access=scope["has_all_checkpoints_access"],
             is_read=is_read,
             notification_type=notification_type,
+            alert_category=_enum_value(alert_category),
             limit=limit,
         )
         result = _format_notifications_with_presigned_urls(notifications)

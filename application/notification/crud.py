@@ -7,6 +7,88 @@ from application.database.models.notification import MstNotification
 from application.database.models.transactions.notification_tracker import TrnNotificationTracker
 from application.database.models.transactions.access_control import TrnAccessControl
 from application.database.models.user import MstUser
+from application.database.models.transactions.user_notification_preferences import (
+    TrnUserNotificationPreferences,
+)
+
+ALERT_CATEGORY_DEFAULTS = {
+    "blacklist": True,
+    "whitelist": True,
+    "unlisted": False,
+}
+
+_CATEGORY_COLUMN = {
+    "blacklist": TrnUserNotificationPreferences.alert_blacklist,
+    "whitelist": TrnUserNotificationPreferences.alert_whitelist,
+    "unlisted": TrnUserNotificationPreferences.alert_unlisted,
+}
+
+
+def get_or_create_notification_preferences(
+    db: Session,
+    user_id: int,
+) -> TrnUserNotificationPreferences:
+    prefs = (
+        db.query(TrnUserNotificationPreferences)
+        .filter(TrnUserNotificationPreferences.user_id == user_id)
+        .first()
+    )
+    if prefs:
+        return prefs
+
+    prefs = TrnUserNotificationPreferences(
+        user_id=user_id,
+        alert_blacklist=True,
+        alert_whitelist=True,
+        alert_unlisted=False,
+    )
+    db.add(prefs)
+    db.commit()
+    db.refresh(prefs)
+    return prefs
+
+
+def update_notification_preferences(
+    db: Session,
+    user_id: int,
+    *,
+    alert_blacklist: bool,
+    alert_whitelist: bool,
+    alert_unlisted: bool,
+) -> TrnUserNotificationPreferences:
+    prefs = get_or_create_notification_preferences(db, user_id)
+    prefs.alert_blacklist = alert_blacklist
+    prefs.alert_whitelist = alert_whitelist
+    prefs.alert_unlisted = alert_unlisted
+    db.commit()
+    db.refresh(prefs)
+    return prefs
+
+
+def filter_users_by_alert_preferences(
+    db: Session,
+    user_ids: List[int],
+    alert_category: str,
+) -> List[int]:
+    """Keep only users who opted in to this alert category."""
+    if not user_ids:
+        return []
+
+    if alert_category not in _CATEGORY_COLUMN:
+        return []
+
+    default_on = ALERT_CATEGORY_DEFAULTS[alert_category]
+    rows = (
+        db.query(
+            TrnUserNotificationPreferences.user_id,
+            _CATEGORY_COLUMN[alert_category],
+        )
+        .filter(TrnUserNotificationPreferences.user_id.in_(user_ids))
+        .all()
+    )
+    enabled_map = {uid: enabled for uid, enabled in rows}
+
+    return [uid for uid in user_ids if enabled_map.get(uid, default_on)]
 
 
 def get_users_with_location_access(
@@ -389,6 +471,7 @@ def get_user_notifications_with_access(
     has_all_checkpoints_access: bool = False,
     is_read: Optional[bool] = None,
     notification_type: Optional[str] = None,
+    alert_category: Optional[str] = None,
     limit: int = 50,
 ) -> List[tuple]:
     """Notifications visible to the user (targeted, or broadcast with tracker + access)."""
@@ -423,7 +506,6 @@ def get_user_notifications_with_access(
         )
     )
 
-    # Broadcast alerts: only notifications this user was subscribed to (tracker row)
     query = query.filter(
         or_(
             MstNotification.user_id == user_id,
@@ -431,7 +513,6 @@ def get_user_notifications_with_access(
         )
     )
 
-    # Filter by read status
     if is_read is not None:
         if is_read:
             query = query.filter(TrnNotificationTracker.is_read == True)
@@ -439,18 +520,27 @@ def get_user_notifications_with_access(
             query = query.filter(
                 or_(
                     TrnNotificationTracker.is_read == False,
-                    TrnNotificationTracker.is_read.is_(None)
+                    TrnNotificationTracker.is_read.is_(None),
                 )
             )
-    
-    # Filter by notification type
+
     if notification_type:
         query = query.filter(MstNotification.notification_type == notification_type)
-    
-    # Order by priority and created_at
+
+    if alert_category:
+        from sqlalchemy import cast, String, text
+
+        query = query.filter(
+            cast(
+                MstNotification.context_data.op("->>")(text("'alert_category'")),
+                String,
+            )
+            == alert_category
+        )
+
     query = query.order_by(
         MstNotification.priority.desc(),
-        MstNotification.created_at.desc()
+        MstNotification.created_at.desc(),
     ).limit(limit)
-    
+
     return query.all()

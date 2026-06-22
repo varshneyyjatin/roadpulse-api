@@ -56,7 +56,9 @@ def get_checkpoints_with_cameras(
                 MstCamera.camera_name,
                 MstCamera.username,
                 MstCamera.password_hash,
-                MstCamera.updated_at
+                MstCamera.updated_at,
+                MstCamera.direction_enabled,
+                MstCamera.direction_config,
             )
         )
         .all()
