@@ -40,7 +40,6 @@ def get_checkpoints_configurations(
         checkpoints = db.query(
             MstCheckpoint.checkpoint_id,
             MstCheckpoint.name.label("checkpoint_name"),
-            MstCheckpoint.description,
             MstCheckpoint.sequence_order,
             MstCheckpoint.checkpoint_type,
             MstCheckpoint.direction,
@@ -72,7 +71,6 @@ def get_checkpoints_configurations(
             company_map[cp.company_name][cp.location_name].append({
                 "checkpoint_id": cp.checkpoint_id,
                 "checkpoint_name": cp.checkpoint_name,
-                "description": cp.description,
                 "sequence_order": cp.sequence_order,
                 "checkpoint_type": cp.checkpoint_type,
                 "direction": cp.direction,

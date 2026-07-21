@@ -1,16 +1,19 @@
 """
 API routes for Edge Box configuration.
 """
+from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from typing import List
 from datetime import datetime, timezone
 from application.database.session import get_db
-from application.edge.schemas import LocationSchema, CameraConfigSchema, CheckpointSchema, VehicleLookupRequest, EdgeBoxBlacklistInfoSchemaResponse, VehicleDetectionRequest, VehicleDetectionResponse
+from application.edge.schemas import LocationSchema, CameraConfigSchema, CheckpointSchema, VehicleLookupRequest, EdgeBoxBlacklistInfoSchemaResponse, VehicleDetectionRequest, VehicleDetectionResponse, ProofAssetResponse, ProofAssetUploadRequest
 from application.edge import crud
+from application.edge.utils import build_proof_asset_path, decode_base64_image, build_additional_features
 from application.helpers.logger import get_logger
 from application.auth.utils import verify_basic_auth
+from config import MEDIA_ROOT
 
 logger = get_logger("edge")
 router = APIRouter(prefix="/edge", tags=["EdgeBox"])
@@ -114,12 +117,21 @@ def get_company_details_by_mac(
                     user_name=camera.username,
                     password=camera.password_hash,
                     directions=camera.direction_config if camera.direction_enabled else None,
+                    additionalFeatures=build_additional_features(camera),
                 )
                 for camera in cameras
             ]
-            
-            # Collect camera timestamps
+
+            # Collect camera timestamps, plus their connected devices/trigger configs so
+            # edge boxes are prompted to re-fetch config when additionalFeatures change too.
             all_timestamps.extend(camera.updated_at for camera in cameras)
+            for camera in cameras:
+                for cc in camera.connected_cameras:
+                    if cc.is_deleted:
+                        continue
+                    all_timestamps.append(cc.updated_at)
+                    if cc.trigger_config:
+                        all_timestamps.append(cc.trigger_config.updated_at)
 
             # Include only checkpoints with active cameras
             if camera_list:
@@ -411,3 +423,137 @@ async def vehicle_detection(payload: VehicleDetectionRequest, db: Session = Depe
         db.rollback()
         logger.error(f"Vehicle Detection Failed :: PlateNumber -> {payload.plate_number} :: Error -> {str(e)}")
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+
+@router.post("/proof-asset", response_model=ProofAssetResponse, status_code=status.HTTP_201_CREATED)
+async def upload_proof_asset(
+    payload: ProofAssetUploadRequest,
+    db: Session = Depends(get_db),
+    username: str = Depends(verify_basic_auth)
+):
+    """
+    Upload proof/evidence images for a vehicle detection event.
+
+    The edge box posts one JSON body per detection, carrying a base64-encoded
+    snapshot from each trigger/connected camera that fired. Every snapshot is
+    saved to disk under media/evidence/{location}/{date}/{device_id}/{filename}
+    and all of them are recorded together as one trn_proof_asset row, with
+    asset_path holding a JSON list of {"id": triggerCameraId, "path": ...}.
+    """
+    cam_id = payload.camId
+    vehicle_number = payload.plateNumber
+    detection_time = payload.detectionTime
+
+    logger.info(
+        f"Proof Asset Upload :: CamID -> {cam_id} :: PlateNumber -> {vehicle_number} "
+        f":: DetectionTime -> {detection_time} :: Snapshots -> {len(payload.triggerCameraSnapshots)} "
+        f":: User -> {username}"
+    )
+
+    try:
+        # camId from edge boxes is the primary camera's device_id string (e.g. "CAM-1-1"),
+        # not the internal numeric camera_id PK - look it up accordingly.
+        camera = crud.get_camera_by_device_id(db, cam_id.strip())
+        if not camera:
+            logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: Error -> Camera not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camera not found")
+
+        location = crud.get_location_by_id(db, camera.location_id)
+        if not location:
+            logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: LocationID -> {camera.location_id} :: Error -> Location not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Location not found")
+
+        try:
+            detection_dt = _parse_detection_timestamp(detection_time)
+        except ValueError as e:
+            logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: Error -> {str(e)}")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+        if not payload.triggerCameraSnapshots:
+            logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: Error -> No snapshots in payload")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="triggerCameraSnapshots cannot be empty")
+
+        project_root = Path(MEDIA_ROOT).parent
+        saved_assets = []
+
+        for snapshot in payload.triggerCameraSnapshots:
+            trigger_camera_id = snapshot.triggerCameraId
+
+            # triggerCameraId is the MstConnectedCamera.id the box learned from box-config's
+            # additionalFeatures.camera_configs[].id - resolve it best-effort for traceability;
+            # a stale/unknown id doesn't block saving the evidence image itself.
+            connected_camera = None
+            try:
+                connected_camera = crud.get_connected_camera_by_id(db, int(trigger_camera_id))
+            except (TypeError, ValueError):
+                pass
+            if not connected_camera:
+                logger.warning(
+                    f"Proof Asset Upload :: CamID -> {cam_id} :: TriggerCameraID -> {trigger_camera_id} "
+                    f":: Warning -> No matching connected camera found, saving image anyway"
+                )
+
+            try:
+                image_bytes, extension = decode_base64_image(snapshot.triggerCameraImage)
+            except ValueError as e:
+                logger.error(
+                    f"Proof Asset Upload :: CamID -> {cam_id} :: TriggerCameraID -> {trigger_camera_id} "
+                    f":: Error -> {str(e)}, skipping this snapshot"
+                )
+                continue
+
+            file_path = build_proof_asset_path(
+                media_root=MEDIA_ROOT,
+                location_name=location.location_name,
+                device_id=camera.device_id,
+                vehicle_number=vehicle_number,
+                detection_time=detection_dt,
+                extension=extension,
+                snapshot_tag=trigger_camera_id
+            )
+
+            try:
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_bytes(image_bytes)
+            except OSError as e:
+                logger.error(
+                    f"Proof Asset Upload :: CamID -> {cam_id} :: TriggerCameraID -> {trigger_camera_id} "
+                    f":: Error -> Could not save file: {str(e)}, skipping this snapshot"
+                )
+                continue
+
+            # Store a portable path (forward slashes, relative to the project root, e.g. "media/evidence/...")
+            relative_path = str(file_path.relative_to(project_root)).replace("\\", "/")
+            saved_assets.append({"id": trigger_camera_id, "path": relative_path})
+
+        if not saved_assets:
+            logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: Error -> No snapshots could be saved")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid snapshots could be saved")
+
+        proof_record = crud.create_proof_asset(
+            db=db,
+            camera_id=camera.camera_id,
+            vehicle_number=vehicle_number.strip().upper(),
+            detection_time=detection_dt,
+            asset_path=saved_assets,
+            created_by=username
+        )
+
+        logger.info(
+            f"Proof Asset Upload Success :: CamID -> {cam_id} :: ProofAssetID -> {proof_record.id} "
+            f":: SnapshotsSaved -> {len(saved_assets)}/{len(payload.triggerCameraSnapshots)}"
+        )
+
+        return ProofAssetResponse(
+            id=proof_record.id,
+            camera_id=proof_record.camera_id,
+            vehicle_number=proof_record.vehicle_number,
+            detection_time=proof_record.detection_time,
+            asset_path=proof_record.asset_path
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Proof Asset Upload Failed :: CamID -> {cam_id} :: Error -> {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error occurred")

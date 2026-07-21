@@ -28,3 +28,6 @@ S3_PORT = os.getenv("S3_PORT", "9000")
 S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY")
 S3_SECRET_KEY = os.getenv("S3_SECRET_KEY")
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "anpr-images")
+
+# Local media storage (proof/evidence assets uploaded by edge boxes)
+MEDIA_ROOT = os.getenv("MEDIA_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "media"))

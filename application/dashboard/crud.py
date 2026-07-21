@@ -10,6 +10,8 @@ from application.database.models.checkpoint import MstCheckpoint
 from application.database.models.location import MstLocation
 from application.database.models.watchlist import MstWatchlist
 from application.database.models.camera import MstCamera
+from application.database.models.connected_camera import MstConnectedCamera
+from application.database.models.transactions.proof_asset import TrnProofAsset
 from sqlalchemy import func
 
 
@@ -687,5 +689,57 @@ def get_blacklisted_vehicles(db: Session, company_id: int) -> Dict[int, bool]:
     blacklist_map = {}
     for entry in blacklist_entries:
         blacklist_map[entry.vehicle_id] = entry.is_blacklisted if entry.is_blacklisted is not None else False
-    
+
     return blacklist_map
+
+
+def get_evidence_camera_map(db: Session, checkpoint_ids: set) -> Dict[int, int]:
+    """
+    Map camera_id -> checkpoint_id, restricted to cameras that have at least one
+    active (trigger_enabled) connected camera. Only these cameras' proof assets
+    are eligible to show up as "Evidence" on the dashboard.
+    """
+    if not checkpoint_ids:
+        return {}
+
+    rows = (
+        db.query(MstCamera.camera_id, MstCamera.checkpoint_id)
+        .join(MstConnectedCamera, MstConnectedCamera.camera_id == MstCamera.camera_id)
+        .filter(
+            MstCamera.checkpoint_id.in_(checkpoint_ids),
+            MstCamera.is_deleted == False,
+            MstConnectedCamera.trigger_enabled == True,
+            MstConnectedCamera.is_deleted == False,
+        )
+        .distinct()
+        .all()
+    )
+    return {camera_id: checkpoint_id for camera_id, checkpoint_id in rows}
+
+
+def get_proof_assets_for_cameras(
+    db: Session, camera_ids: List[int], vehicle_numbers: set
+) -> List[TrnProofAsset]:
+    """Fetch candidate proof assets for evidence matching (camera + vehicle_number narrowed, exact time matched in Python)."""
+    if not camera_ids or not vehicle_numbers:
+        return []
+
+    return (
+        db.query(TrnProofAsset)
+        .filter(
+            TrnProofAsset.camera_id.in_(camera_ids),
+            TrnProofAsset.vehicle_number.in_(vehicle_numbers),
+        )
+        .all()
+    )
+
+
+def get_proof_asset_with_company(db: Session, proof_asset_id: int):
+    """Fetch a proof asset along with the owning company_id (via its camera's location), for access checks."""
+    return (
+        db.query(TrnProofAsset, MstLocation.company_id)
+        .join(MstCamera, TrnProofAsset.camera_id == MstCamera.camera_id)
+        .join(MstLocation, MstCamera.location_id == MstLocation.location_id)
+        .filter(TrnProofAsset.id == proof_asset_id)
+        .first()
+    )

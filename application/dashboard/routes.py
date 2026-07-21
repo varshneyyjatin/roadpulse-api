@@ -21,12 +21,13 @@ import time as time_module
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 
 import openpyxl
 import requests
 from fastapi import APIRouter, Body, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from PIL import Image as PILImage
@@ -40,6 +41,7 @@ from application.database.models.transactions.vehicle_log import TrnVehicleLog
 from application.database.session import get_db
 from application.helpers.logger import get_logger
 from application.helpers.storage import get_storage
+from config import MEDIA_ROOT
 
 logger = get_logger("dashboard")
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -299,6 +301,37 @@ def get_vehicle_logs(
         "summary_data": result,
     }
 
+@router.get("/evidence/{proof_asset_id}")
+def get_evidence_image(
+    proof_asset_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Stream a proof/evidence image file for the "Evidence" dashboard column.
+    Requires JWT auth (same as the rest of the dashboard); a manager can only
+    access evidence belonging to their own company, a creator can access any.
+    """
+    match = crud.get_proof_asset_with_company(db, proof_asset_id)
+    if not match:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence not found")
+
+    proof_asset, company_id = match
+
+    if (current_user.role or "").lower() != "creator" and company_id != current_user.company_id:
+        logger.warning(
+            "Evidence Access Denied :: user=%s company=%s :: asset=%s company=%s",
+            current_user.user_id, current_user.company_id, proof_asset_id, company_id,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+    file_path = Path(MEDIA_ROOT).parent / proof_asset.asset_path
+    if not file_path.is_file():
+        logger.error("Evidence Missing On Disk :: asset=%s path=%s", proof_asset_id, file_path)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found on disk")
+
+    return FileResponse(file_path)
+
 # ---------------------------------------------------------------------------
 # Result builders (pure functions – easier to unit-test)
 # ---------------------------------------------------------------------------
@@ -379,6 +412,61 @@ def _extract_direction(data: dict | None) -> str | None:
         pass
     return None
 
+_EVIDENCE_TIME_TOLERANCE_SECONDS = 60
+
+def _evidence_lookup_for_logs(db: Session, logs: list) -> dict:
+    """
+    Build a {(checkpoint_id, vehicle_number, last_seen): [proof_asset_id, ...]} lookup for
+    the "Evidence" gallery - only cameras with an active connected-camera trigger contribute.
+
+    Matching is on (checkpoint, plate) exactly, and on detection_time vs last_seen within
+    +/- _EVIDENCE_TIME_TOLERANCE_SECONDS (edge boxes call /vehicle-detection and
+    /proof-asset as two separate requests for the same physical event, so their timestamps
+    can differ by a second or two - exact equality is too strict). A single detection can
+    have MULTIPLE proof assets (several connected cameras each capturing their own frame for
+    the same event), so every match within tolerance is collected, not just one.
+    """
+    checkpoint_ids = {log.checkpoint_id for log in logs if log.checkpoint_id}
+    vehicle_numbers = {log.plate_number for log in logs if log.plate_number}
+
+    camera_checkpoint_map = crud.get_evidence_camera_map(db, checkpoint_ids)
+    logger.info(
+        "Evidence Lookup :: checkpoint_ids=%s vehicle_numbers=%s trigger_enabled_cameras=%s",
+        len(checkpoint_ids), len(vehicle_numbers), len(camera_checkpoint_map),
+    )
+    if not camera_checkpoint_map:
+        return {}
+
+    proof_assets = crud.get_proof_assets_for_cameras(
+        db, list(camera_checkpoint_map.keys()), vehicle_numbers
+    )
+    logger.info("Evidence Lookup :: proof_assets_fetched=%s", len(proof_assets))
+
+    # Group candidate assets by (checkpoint_id, vehicle_number) so each log can be matched
+    # against only its own checkpoint/plate, then filtered by time tolerance.
+    candidates: dict = {}
+    for asset in proof_assets:
+        checkpoint_id = camera_checkpoint_map.get(asset.camera_id)
+        if checkpoint_id is not None:
+            candidates.setdefault((checkpoint_id, asset.vehicle_number), []).append(
+                (asset.detection_time, asset.id)
+            )
+
+    lookup: dict = {}
+    for log in logs:
+        if not log.checkpoint_id or not log.plate_number or not log.last_seen:
+            continue
+        matches = candidates.get((log.checkpoint_id, log.plate_number), [])
+        matched_ids = [
+            asset_id for detection_time, asset_id in matches
+            if abs((detection_time - log.last_seen).total_seconds()) <= _EVIDENCE_TIME_TOLERANCE_SECONDS
+        ]
+        if matched_ids:
+            lookup[(log.checkpoint_id, log.plate_number, log.last_seen)] = matched_ids
+
+    logger.info("Evidence Lookup :: logs_matched_with_evidence=%s / %s", len(lookup), len(logs))
+    return lookup
+
 def _build_result(
     db: Session,
     use_expanded: bool,
@@ -425,6 +513,7 @@ def _build_result(
                 "is_revised": bool(log.is_revised),
                 "direction": _extract_direction(history_entry),
                 "timeline": [],
+                "evidence_asset_ids": [],
             }
             if include_vehicle_type:
                 row["vehicle_type"] = _vehicle_type(picture_data)
@@ -432,6 +521,7 @@ def _build_result(
     else:
         cp_ids = _collect_checkpoint_ids_from_logs(entries)
         cp_cache = _checkpoint_cache(db, cp_ids)
+        evidence_lookup = _evidence_lookup_for_logs(db, entries)
 
         for log in entries:
             picture_data = log.latest_data.get("Picture", {}) if log.latest_data else {}
@@ -483,6 +573,9 @@ def _build_result(
                 "is_revised": bool(log.is_revised),
                 "direction": _extract_direction(log.latest_data),
                 "timeline": timeline,
+                "evidence_asset_ids": evidence_lookup.get(
+                    (log.checkpoint_id, log.plate_number, log.last_seen), []
+                ),
             }
 
             if include_vehicle_type:

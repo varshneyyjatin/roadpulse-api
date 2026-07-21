@@ -78,7 +78,6 @@ def group_checkpoints_by_location(checkpoints: List) -> List[Dict]:
         location_map[cp.location_name].append({
             "checkpoint_id": cp.checkpoint_id,
             "checkpoint_name": cp.checkpoint_name,
-            "description": cp.description,
             "sequence_order": cp.sequence_order
         })
     
