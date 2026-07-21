@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Connected Camera Setup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #f6f7fb;
+    --surface: #ffffff;
+    --surface-2: #fbfbfd;
+    --border: #e6e8f0;
+    --border-strong: #d8dbe8;
+    --text: #14161f;
+    --text-dim: #6b7086;
+    --text-faint: #9598ab;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: #eef0fe;
+    --accent-soft-text: #4338ca;
+    --success: #0f9d58;
+    --success-soft: #e7f7ee;
+    --danger: #e0342c;
+    --danger-soft: #fdeceb;
+    --warn: #b7791f;
+    --warn-soft: #fdf3e0;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 7px;
+    --shadow-sm: 0 1px 2px rgba(20, 22, 31, 0.04);
+    --shadow-md: 0 4px 16px rgba(20, 22, 31, 0.06);
+    --shadow-lg: 0 12px 32px rgba(20, 22, 31, 0.10);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { max-width: 1180px; margin: 0 auto; padding: 32px 28px 80px; }
+
+  /* Header */
+  .app-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+  .app-header .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent), #7c73f0);
+    display: flex; align-items: center; justify-content: center;
+    color: white; font-weight: 700; font-size: 16px; box-shadow: var(--shadow-md);
+  }
+  .brand-text h1 { font-size: 17px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+  .brand-text p { font-size: 12.5px; color: var(--text-dim); margin: 1px 0 0; }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    padding: 20px 22px;
+    margin-bottom: 18px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .card-head h2 { font-size: 14.5px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+  .card-head .hint { font-size: 12px; color: var(--text-faint); }
+
+  /* Form primitives */
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 170px; }
+  .field.narrow { max-width: 120px; flex: initial; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--text-dim); }
+  .field .sub { font-size: 11px; color: var(--text-faint); font-weight: 400; }
+  .sub-label { font-size: 11.5px; font-weight: 600; color: var(--text-dim); display: block; margin-bottom: 4px; }
+  input, select, textarea {
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 9px 11px;
+    font-size: 13.5px;
+    font-family: inherit;
+    width: 100%;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  textarea { min-height: 68px; font-family: 'SF Mono', Consolas, Menlo, monospace; font-size: 12.5px; resize: vertical; }
+  input::placeholder, textarea::placeholder { color: var(--text-faint); }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  label.check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); font-weight: 500; cursor: pointer; }
+
+  /* Toggle switch */
+  .toggle { display: inline-flex; align-items: center; cursor: pointer; margin-top: 3px; }
+  .toggle input { display: none; }
+  .toggle-track {
+    width: 40px; height: 23px; background: var(--border-strong); border-radius: 999px; position: relative;
+    transition: background .15s; flex-shrink: 0;
+  }
+  .toggle-thumb {
+    position: absolute; top: 2px; left: 2px; width: 19px; height: 19px; background: white; border-radius: 50%;
+    transition: left .15s; box-shadow: 0 1px 3px rgba(0,0,0,.25);
+  }
+  .toggle input:checked ~ .toggle-track { background: var(--accent); }
+  .toggle input:checked ~ .toggle-track .toggle-thumb { left: 19px; }
+
+  /* Key-value builder */
+  .kv-builder { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .kv-row { display: flex; gap: 6px; align-items: center; }
+  .kv-row input { flex: 1; }
+  .kv-row .kv-remove { padding: 6px 9px; color: var(--danger); flex-shrink: 0; }
+  .kv-wrap { border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); padding: 12px; margin-top: 6px; background: var(--surface); }
+
+  /* Buttons */
+  button {
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    color: white;
+    padding: 9px 16px;
+    border-radius: var(--radius-sm);
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background .15s, filter .15s, transform .05s;
+  }
+  button:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button:active:not(:disabled) { transform: translateY(0.5px); }
+  button.secondary { background: var(--surface); border: 1px solid var(--border-strong); color: var(--text); }
+  button.secondary:hover:not(:disabled) { background: var(--surface-2); }
+  button.danger { background: var(--danger); border-color: var(--danger); }
+  button.danger:hover:not(:disabled) { background: #c72b24; }
+  button.ghost { background: transparent; border: 1px solid transparent; color: var(--accent); padding: 6px 8px; }
+  button.ghost:hover:not(:disabled) { background: var(--accent-soft); }
+  button.small { padding: 5px 10px; font-size: 12px; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .hidden { display: none !important; }
+
+  /* Messages */
+  .msg { font-size: 12.5px; padding: 9px 12px; border-radius: var(--radius-sm); margin-top: 10px; font-weight: 500; }
+  .msg.error { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(224,52,44,0.25); }
+  .msg.ok { background: var(--success-soft); color: var(--success); border: 1px solid rgba(15,157,88,0.25); }
+
+  /* Top auth bar */
+  #userBarPanel { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; }
+  #userBar-left { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-dim); }
+  .avatar {
+    width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-soft-text);
+    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px;
+  }
+  #userBar-left b { color: var(--text); font-weight: 600; }
+
+  /* Tabs */
+  .tabs { display: flex; gap: 4px; margin-bottom: 18px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 4px; width: fit-content; }
+  .tab-btn {
+    background: transparent; border: none; color: var(--text-dim); font-weight: 600; font-size: 13px;
+    padding: 8px 16px; border-radius: 8px;
+  }
+  .tab-btn.active { background: var(--surface); color: var(--accent); box-shadow: var(--shadow-sm); border: 1px solid var(--border); }
+  .tab-btn:hover:not(.active) { color: var(--text); }
+
+  /* Cascade */
+  .cascade-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cascade-row .field { min-width: 190px; }
+  .cascade-arrow { color: var(--text-faint); font-size: 16px; margin-top: 18px; }
+
+  /* Camera details card */
+  .detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  .detail-item .k { font-size: 11px; color: var(--text-faint); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 3px; }
+  .detail-item .v { font-size: 13.5px; color: var(--text); font-weight: 500; }
+  .detail-item .v.mono { font-family: 'SF Mono', Consolas, Menlo, monospace; font-size: 12.5px; }
+
+  /* Table */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-faint); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+  tbody tr:hover { background: var(--surface-2); }
+  .cell-main { font-weight: 600; }
+  .cell-sub { color: var(--text-faint); font-size: 12px; margin-top: 1px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 20px; font-size: 11px; font-weight: 600;
+    background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-dim);
+  }
+  .badge.on { background: var(--success-soft); color: var(--success); border-color: transparent; }
+  .badge.off { background: var(--surface-2); color: var(--text-faint); }
+  .badge.count { background: var(--accent-soft); color: var(--accent-soft-text); border-color: transparent; }
+
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .device-row {
+    border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; margin-bottom: 10px;
+    background: var(--surface-2);
+  }
+  .device-row-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .device-row-head span { font-size: 12.5px; font-weight: 700; color: var(--text-dim); }
+
+  .inline-edit {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    background: var(--surface-2);
+    padding: 16px;
+    margin: 6px 0 10px;
+    border-radius: var(--radius-md);
+  }
+  .section-title { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-faint); font-weight: 700; margin: 18px 0 10px; }
+  .radio-group { display: flex; gap: 20px; align-items: center; font-size: 13px; flex-wrap: wrap; }
+  .radio-group label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
+  .muted { color: var(--text-faint); font-size: 12.5px; }
+  .empty-state { text-align: center; padding: 32px 10px; color: var(--text-faint); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <div class="app-header">
+    <div class="brand">
+      <div class="brand-mark">RP</div>
+      <div class="brand-text">
+        <h1>Connected Camera Setup</h1>
+        <p>Company &rarr; Location &rarr; Checkpoint &rarr; Camera &rarr; Connected Cameras &rarr; Trigger Config</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth -->
+  <div class="card" id="authPanel">
+    <div class="card-head"><h2>Connect</h2><span class="hint">API session</span></div>
+    <div class="row">
+      <div class="field">
+        <label>API Base URL</label>
+        <input id="apiBase" value="http://localhost:8000" />
+      </div>
+      <div class="field">
+        <label>Username or Email</label>
+        <input id="loginId" placeholder="jdoe or jdoe@company.com" />
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input id="loginPass" type="password" />
+      </div>
+      <div class="field" style="flex: 0;">
+        <label>&nbsp;</label>
+        <button id="loginBtn" onclick="login()">Login</button>
+      </div>
+    </div>
+    <div id="authMsg"></div>
+  </div>
+
+  <div class="card hidden" id="userBarPanel" style="padding: 10px 20px;">
+    <div style="display:flex; align-items:center; justify-content:space-between;">
+      <div id="userBar-left">
+        <div class="avatar" id="userAvatar">?</div>
+        <span>Signed in as <b id="userLabel"></b></span>
+      </div>
+      <button class="secondary small" onclick="logout()">Logout</button>
+    </div>
+  </div>
+
+  <div class="hidden" id="appTabs">
+    <div class="tabs">
+      <button class="tab-btn active" id="tabBtn-setup" onclick="switchTab('setup')">Connected Camera Setup</button>
+      <button class="tab-btn" id="tabBtn-library" onclick="switchTab('library')">Trigger Config Library</button>
+    </div>
+  </div>
+
+  <!-- ===================== TAB: SETUP ===================== -->
+  <div id="tab-setup">
+
+    <div class="card hidden" id="cascadePanel">
+      <div class="card-head"><h2>Select Camera</h2><span class="hint">Cascading filter</span></div>
+      <div class="cascade-row">
+        <div class="field hidden" id="companyField">
+          <label>Company</label>
+          <select id="companySelect" onchange="onCompanyChange()"></select>
+        </div>
+        <div class="cascade-arrow hidden" id="arrow1">&rarr;</div>
+        <div class="field">
+          <label>Location</label>
+          <select id="locationSelect" onchange="onLocationChange()"><option value="">-- select --</option></select>
+        </div>
+        <div class="cascade-arrow">&rarr;</div>
+        <div class="field">
+          <label>Checkpoint</label>
+          <select id="checkpointSelect" onchange="onCheckpointChange()"><option value="">-- select --</option></select>
+        </div>
+        <div class="cascade-arrow">&rarr;</div>
+        <div class="field">
+          <label>Camera</label>
+          <select id="cameraSelect" onchange="onCameraChange()"><option value="">-- select --</option></select>
+        </div>
+      </div>
+      <div id="cascadeMsg"></div>
+    </div>
+
+    <!-- Camera details -->
+    <div class="card hidden" id="cameraDetailsPanel">
+      <div class="card-head"><h2 id="cameraDetailsTitle">Camera Details</h2>
+        <span class="badge" id="cameraStatusBadge">-</span>
+      </div>
+      <div class="detail-grid" id="cameraDetailsGrid"></div>
+    </div>
+
+    <!-- Existing connected cameras -->
+    <div class="card hidden" id="listPanel">
+      <div class="card-head"><h2>Connected Cameras</h2><span class="hint" id="ccCountHint"></span></div>
+      <table id="ccTable">
+        <thead>
+          <tr>
+            <th>Device</th><th>Medium</th><th>Trigger Via</th><th>Config Enabled</th><th>Active Here</th><th>Shared By</th><th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="ccTableBody"></tbody>
+      </table>
+      <div id="ccEmptyMsg" class="empty-state hidden">No connected cameras yet for this camera. Add one below.</div>
+    </div>
+
+    <!-- Add connected camera(s) -->
+    <div class="card hidden" id="addPanel">
+      <div class="card-head"><h2>Add Connected Camera(s)</h2></div>
+
+      <div class="radio-group">
+        <label><input type="radio" name="mode" value="single" checked onchange="onModeChange()"> Single device</label>
+        <label><input type="radio" name="mode" value="bulk" onchange="onModeChange()"> Multiple devices (share one config)</label>
+      </div>
+
+      <div class="section-title">Devices</div>
+      <div id="deviceRows"></div>
+      <button class="secondary small hidden" id="addDeviceBtn" onclick="addDeviceRow()">+ Add another device</button>
+
+      <div class="section-title">Trigger Config</div>
+      <div class="radio-group">
+        <label><input type="radio" name="cfgMode" value="new" checked onchange="onCfgModeChange()"> Create new config</label>
+        <label><input type="radio" name="cfgMode" value="reuse" onchange="onCfgModeChange()"> Reuse existing config</label>
+      </div>
+
+      <div id="reuseCfgBox" class="hidden" style="margin-top:10px;">
+        <div class="field">
+          <label>Existing config (from library)</label>
+          <select id="reuseCfgSelect"></select>
+        </div>
+      </div>
+
+      <div id="newCfgBox" style="margin-top:12px;">
+        <div class="row">
+          <div class="field">
+            <label>Config Name <span class="sub">optional</span></label>
+            <input id="cfgName" placeholder="e.g. MQTT push - default" />
+          </div>
+          <div class="field">
+            <label>Medium</label>
+            <input id="cfgMedium" list="mediumOptions" placeholder="camera / boom_barrier / other" />
+            <datalist id="mediumOptions">
+              <option value="camera"></option>
+              <option value="boom_barrier"></option>
+              <option value="other"></option>
+            </datalist>
+          </div>
+          <div class="field" id="cfgTriggerViaField"></div>
+          <div class="field narrow" id="cfgEnabledField"></div>
+        </div>
+        <div class="field" style="margin-top:10px;" id="cfgConditionField"></div>
+        <div class="field" style="margin-top:10px;" id="cfgTriggerConfigField"></div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <button onclick="submitCreate()">Create Connected Camera(s)</button>
+      </div>
+      <div id="addMsg"></div>
+    </div>
+  </div>
+
+  <!-- ===================== TAB: TRIGGER CONFIG LIBRARY ===================== -->
+  <div id="tab-library" class="hidden">
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Create Trigger Config</h2>
+        <span class="hint">Not linked to any device yet - link it later via "Reuse existing config"</span>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>Config Name <span class="sub">optional</span></label>
+          <input id="libcfgName" placeholder="e.g. MQTT push - default" />
+        </div>
+        <div class="field">
+          <label>Medium</label>
+          <input id="libcfgMedium" list="mediumOptions" placeholder="camera / boom_barrier / other" />
+        </div>
+        <div class="field" id="libcfgTriggerViaField"></div>
+        <div class="field narrow" id="libcfgEnabledField"></div>
+      </div>
+      <div class="field" style="margin-top:10px;" id="libcfgConditionField"></div>
+      <div class="field" style="margin-top:10px;" id="libcfgTriggerConfigField"></div>
+      <div style="margin-top:16px;">
+        <button onclick="submitCreateLibraryConfig()">Create Trigger Config</button>
+      </div>
+      <div id="libCreateMsg"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Trigger Config Library</h2><span class="hint" id="libCountHint"></span></div>
+      <table id="libTable">
+        <thead>
+          <tr><th>Name</th><th>Medium</th><th>Trigger Via</th><th>Enabled</th><th>Shared By</th><th style="text-align:right;">Actions</th></tr>
+        </thead>
+        <tbody id="libTableBody"></tbody>
+      </table>
+      <div id="libEmptyMsg" class="empty-state hidden">No trigger configs yet. Create one above.</div>
+      <div id="libMsg"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+let token = localStorage.getItem('rp_token') || null;
+let currentUser = null;
+let checkpointTree = null;
+let selectedCameraId = null;
+let selectedCameraLabel = '';
+let existingConnectedCameras = [];
+let allTriggerConfigs = [];
+let deviceRowCount = 0;
+
+function apiBase() { return document.getElementById('apiBase').value.replace(/\/$/, ''); }
+
+function showMsg(elId, text, type) {
+  const el = document.getElementById(elId);
+  el.innerHTML = text ? `<div class="msg ${type}">${text}</div>` : '';
+}
+
+async function apiFetch(path, options = {}) {
+  const headers = options.headers || {};
+  headers['Content-Type'] = 'application/json';
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const res = await fetch(apiBase() + path, { ...options, headers });
+  if (res.status === 401) {
+    logout();
+    throw new Error('Session expired, please login again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail || (typeof data === 'string' ? data : JSON.stringify(data));
+    throw new Error(detail || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function decodeJwt(t) {
+  try {
+    const payload = t.split('.')[1];
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+  } catch (e) { return {}; }
+}
+
+// ---------- Auth ----------
+
+async function login() {
+  showMsg('authMsg', '', '');
+  const id = document.getElementById('loginId').value.trim();
+  const pass = document.getElementById('loginPass').value;
+  if (!id || !pass) { showMsg('authMsg', 'Enter username/email and password.', 'error'); return; }
+  const body = id.includes('@') ? { email: id, password: pass } : { username: id, password: pass };
+  try {
+    const data = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify(body) });
+    token = data.access_token;
+    localStorage.setItem('rp_token', token);
+    await onLoggedIn();
+  } catch (e) {
+    showMsg('authMsg', e.message, 'error');
+  }
+}
+
+function logout() {
+  token = null;
+  currentUser = null;
+  localStorage.removeItem('rp_token');
+  document.getElementById('userBarPanel').classList.add('hidden');
+  document.getElementById('appTabs').classList.add('hidden');
+  document.getElementById('cascadePanel').classList.add('hidden');
+  document.getElementById('cameraDetailsPanel').classList.add('hidden');
+  document.getElementById('listPanel').classList.add('hidden');
+  document.getElementById('addPanel').classList.add('hidden');
+}
+
+async function onLoggedIn() {
+  currentUser = decodeJwt(token);
+  const label = currentUser.username || currentUser.user_id || 'user';
+  document.getElementById('userLabel').textContent = `${label} (${currentUser.role || '?'})`;
+  document.getElementById('userAvatar').textContent = (label + '?').charAt(0).toUpperCase();
+  document.getElementById('userBarPanel').classList.remove('hidden');
+  document.getElementById('appTabs').classList.remove('hidden');
+  document.getElementById('cascadePanel').classList.remove('hidden');
+  await loadCheckpointTree();
+  await loadAllTriggerConfigs();
+}
+
+// ---------- Tabs ----------
+
+function switchTab(name) {
+  document.getElementById('tab-setup').classList.toggle('hidden', name !== 'setup');
+  document.getElementById('tab-library').classList.toggle('hidden', name !== 'library');
+  document.getElementById('tabBtn-setup').classList.toggle('active', name === 'setup');
+  document.getElementById('tabBtn-library').classList.toggle('active', name === 'library');
+  if (name === 'library') renderLibraryTable();
+}
+
+// ---------- Cascade ----------
+
+async function loadCheckpointTree() {
+  showMsg('cascadeMsg', '', '');
+  try {
+    checkpointTree = await apiFetch('/checkpoints/configurations');
+    const companyField = document.getElementById('companyField');
+    const arrow1 = document.getElementById('arrow1');
+    const locationSelect = document.getElementById('locationSelect');
+    locationSelect.innerHTML = '<option value="">-- select --</option>';
+
+    if (checkpointTree.role === 'creator') {
+      companyField.classList.remove('hidden');
+      arrow1.classList.remove('hidden');
+      document.getElementById('companySelect').innerHTML = '<option value="">-- select --</option>' +
+        checkpointTree.companies.map((c, i) => `<option value="${i}">${c.company_name}</option>`).join('');
+    } else {
+      companyField.classList.add('hidden');
+      arrow1.classList.add('hidden');
+      populateLocations(checkpointTree.locations);
+    }
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+function populateLocations(locations) {
+  const locationSelect = document.getElementById('locationSelect');
+  locationSelect.innerHTML = '<option value="">-- select --</option>' +
+    locations.map((l, i) => `<option value="${i}">${l.location_name} (${l.checkpoint_count})</option>`).join('');
+  locationSelect._data = locations;
+  resetSelect('checkpointSelect');
+  resetSelect('cameraSelect');
+}
+
+function onCompanyChange() {
+  const idx = document.getElementById('companySelect').value;
+  if (idx === '') { resetSelect('locationSelect'); resetSelect('checkpointSelect'); resetSelect('cameraSelect'); return; }
+  populateLocations(checkpointTree.companies[idx].locations);
+}
+
+function onLocationChange() {
+  const locationSelect = document.getElementById('locationSelect');
+  const idx = locationSelect.value;
+  const checkpointSelect = document.getElementById('checkpointSelect');
+  if (idx === '') { resetSelect('checkpointSelect'); resetSelect('cameraSelect'); return; }
+  const loc = locationSelect._data[idx];
+  checkpointSelect.innerHTML = '<option value="">-- select --</option>' +
+    loc.checkpoints.map(cp => `<option value="${cp.checkpoint_id}">${cp.checkpoint_name}</option>`).join('');
+  resetSelect('cameraSelect');
+}
+
+async function onCheckpointChange() {
+  const checkpointId = document.getElementById('checkpointSelect').value;
+  resetSelect('cameraSelect');
+  hidePanelsBelowCamera();
+  if (!checkpointId) return;
+  showMsg('cascadeMsg', '', '');
+  try {
+    const data = await apiFetch(`/cameras/by-checkpoint/${checkpointId}`);
+    const cameraSelect = document.getElementById('cameraSelect');
+    if (data.count === 0) {
+      cameraSelect.innerHTML = '<option value="">-- no cameras at this checkpoint --</option>';
+      return;
+    }
+    cameraSelect.innerHTML = '<option value="">-- select --</option>' +
+      data.cameras.map(c => `<option value="${c.camera_id}">${c.camera_name || c.device_id}</option>`).join('');
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+function resetSelect(id) {
+  document.getElementById(id).innerHTML = '<option value="">-- select --</option>';
+}
+
+function hidePanelsBelowCamera() {
+  document.getElementById('cameraDetailsPanel').classList.add('hidden');
+  document.getElementById('listPanel').classList.add('hidden');
+  document.getElementById('addPanel').classList.add('hidden');
+}
+
+async function onCameraChange() {
+  const cameraSelect = document.getElementById('cameraSelect');
+  selectedCameraId = cameraSelect.value;
+  if (!selectedCameraId) { hidePanelsBelowCamera(); return; }
+  selectedCameraLabel = cameraSelect.options[cameraSelect.selectedIndex].textContent;
+
+  document.getElementById('cameraDetailsPanel').classList.remove('hidden');
+  document.getElementById('listPanel').classList.remove('hidden');
+  document.getElementById('addPanel').classList.remove('hidden');
+  resetAddForm();
+  await Promise.all([loadCameraDetails(), loadConnectedCameras()]);
+}
+
+// ---------- Camera details ----------
+
+async function loadCameraDetails() {
+  try {
+    const cam = await apiFetch(`/cameras/${selectedCameraId}`);
+    document.getElementById('cameraDetailsTitle').textContent = cam.camera_name || cam.device_id || `Camera #${cam.camera_id}`;
+    const statusBadge = document.getElementById('cameraStatusBadge');
+    statusBadge.textContent = cam.disabled ? 'Disabled' : 'Active';
+    statusBadge.className = 'badge ' + (cam.disabled ? 'off' : 'on');
+
+    const items = [
+      ['Camera ID', cam.camera_id],
+      ['Device ID', cam.device_id, true],
+      ['Camera Type', cam.camera_type || '-'],
+      ['Model', cam.camera_model || '-'],
+      ['Deployment', cam.deployment_type || '-'],
+      ['IP Address', cam.ip_address || '-', true],
+      ['FPS', cam.fps ?? '-'],
+      ['RTSP Path', cam.rtsp_path || '-', true],
+      ['Checkpoint', cam.checkpoint_name || '-'],
+      ['Location', cam.location_name || '-'],
+      ['Direction Tracking', cam.direction_enabled ? 'Enabled' : 'Disabled'],
+      ['Installed On', cam.installed_on ? cam.installed_on.split('T')[0] : '-'],
+    ];
+    document.getElementById('cameraDetailsGrid').innerHTML = items.map(([k, v, mono]) =>
+      `<div class="detail-item"><div class="k">${k}</div><div class="v${mono ? ' mono' : ''}">${v}</div></div>`
+    ).join('');
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+// ---------- Connected cameras list ----------
+
+async function loadConnectedCameras() {
+  try {
+    const data = await apiFetch(`/cameras/${selectedCameraId}/connected-cameras`);
+    existingConnectedCameras = data.connected_cameras || [];
+    document.getElementById('ccCountHint').textContent = `${existingConnectedCameras.length} device(s)`;
+    renderConnectedCamerasTable();
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+function renderConnectedCamerasTable() {
+  const tbody = document.getElementById('ccTableBody');
+  const emptyMsg = document.getElementById('ccEmptyMsg');
+  tbody.innerHTML = '';
+  if (existingConnectedCameras.length === 0) {
+    emptyMsg.classList.remove('hidden');
+    return;
+  }
+  emptyMsg.classList.add('hidden');
+  existingConnectedCameras.forEach(cc => {
+    const cfg = cc.trigger_config;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>
+        <div class="cell-main">${cc.ip_address || '-'}${cc.port ? ':' + cc.port : ''}</div>
+        <div class="cell-sub">#${cc.id}${cc.user_name ? ' &middot; ' + cc.user_name : ''}</div>
+      </td>
+      <td>${cfg ? cfg.medium : '<span class="muted">none</span>'}</td>
+      <td>${cfg ? (cfg.trigger_via || '-') : '-'}</td>
+      <td>${cfg ? `<span class="badge ${cfg.enabled ? 'on' : 'off'}">${cfg.enabled}</span>` : '-'}</td>
+      <td><span class="badge ${cc.trigger_enabled ? 'on' : 'off'}">${cc.trigger_enabled ? 'active' : 'off'}</span></td>
+      <td>${cfg ? `<span class="badge count">${cfg.shared_by_count}</span>` : '-'}</td>
+      <td class="actions" style="justify-content:flex-end;">
+        <button class="secondary small" onclick="quickToggleTriggerEnabled(${cc.id}, ${!cc.trigger_enabled})">${cc.trigger_enabled ? 'Turn Off Here' : 'Turn On Here'}</button>
+        <button class="secondary small" onclick="toggleEditDevice(${cc.id})">Edit Device</button>
+        <button class="secondary small" onclick="toggleEditConfig(${cc.id})">Edit Config</button>
+        <button class="danger small" onclick="deleteConnectedCamera(${cc.id})">Delete</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+    const editRow = document.createElement('tr');
+    editRow.id = `edit-row-${cc.id}`;
+    editRow.className = 'hidden';
+    editRow.innerHTML = `<td colspan="7"><div id="edit-box-${cc.id}"></div></td>`;
+    tbody.appendChild(editRow);
+  });
+}
+
+// ---------- Global trigger config library ----------
+
+async function loadAllTriggerConfigs() {
+  try {
+    const data = await apiFetch('/trigger-configs');
+    allTriggerConfigs = data.trigger_configs || [];
+    populateReuseConfigSelect();
+  } catch (e) {
+    // non-fatal on initial load
+  }
+}
+
+function populateReuseConfigSelect() {
+  const sel = document.getElementById('reuseCfgSelect');
+  if (allTriggerConfigs.length === 0) {
+    sel.innerHTML = '<option value="">-- no configs in library yet --</option>';
+  } else {
+    sel.innerHTML = allTriggerConfigs.map(cfg =>
+      `<option value="${cfg.id}">${cfg.config_name || (cfg.medium + ' / ' + (cfg.trigger_via || '-'))} (shared by ${cfg.shared_by_count})</option>`
+    ).join('');
+  }
+}
+
+// ---------- Key-value builder (used for headers / condition / "other" trigger config) ----------
+
+function escapeAttr(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function kvAddRow(containerId, key = '', value = '') {
+  const container = document.getElementById(containerId);
+  const rowId = `${containerId}-r${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const div = document.createElement('div');
+  div.className = 'kv-row';
+  div.id = rowId;
+  div.innerHTML = `
+    <input placeholder="key" class="kv-key" value="${escapeAttr(key)}" />
+    <input placeholder="value" class="kv-value" value="${escapeAttr(value)}" />
+    <button type="button" class="ghost small kv-remove" onclick="document.getElementById('${rowId}').remove()">&times;</button>
+  `;
+  container.appendChild(div);
+}
+
+function kvCollect(containerId) {
+  const obj = {};
+  document.getElementById(containerId).querySelectorAll('.kv-row').forEach(row => {
+    const k = row.querySelector('.kv-key').value.trim();
+    const v = row.querySelector('.kv-value').value;
+    if (k) obj[k] = v;
+  });
+  return obj;
+}
+
+function kvReset(containerId, obj) {
+  const container = document.getElementById(containerId);
+  container.innerHTML = '';
+  const entries = obj && typeof obj === 'object' ? Object.entries(obj) : [];
+  if (entries.length === 0) { kvAddRow(containerId); return; }
+  entries.forEach(([k, v]) => kvAddRow(containerId, k, typeof v === 'object' ? JSON.stringify(v) : String(v)));
+}
+
+// ---------- Structured Trigger Via / Trigger Config fields ----------
+
+function triggerViaFieldHtml(prefix) {
+  return `
+    <label>Trigger Via</label>
+    <select id="${prefix}TriggerVia" onchange="onTriggerViaChange('${prefix}')">
+      <option value="">-- select --</option>
+      <option value="api">api</option>
+      <option value="mqtt">mqtt</option>
+      <option value="other">other</option>
+    </select>
+  `;
+}
+
+function enabledFieldHtml(prefix, checked = false) {
+  return `
+    <label>Enabled</label>
+    <label class="toggle">
+      <input type="checkbox" id="${prefix}Enabled" ${checked ? 'checked' : ''} />
+      <span class="toggle-track"><span class="toggle-thumb"></span></span>
+    </label>
+  `;
+}
+
+function conditionFieldHtml(prefix) {
+  return `
+    <label>Condition <span class="sub">optional</span></label>
+    <select id="${prefix}ConditionType" onchange="onConditionTypeChange('${prefix}')">
+      <option value="none">No condition</option>
+      <option value="custom">Custom (key-value)</option>
+    </select>
+    <div id="${prefix}ConditionKvBox" class="hidden kv-wrap">
+      <div id="${prefix}ConditionKv" class="kv-builder"></div>
+      <button type="button" class="ghost small" onclick="kvAddRow('${prefix}ConditionKv')">+ Add field</button>
+    </div>
+  `;
+}
+
+function triggerConfigFieldHtml(prefix) {
+  return `
+    <label>Trigger Config</label>
+    <div id="${prefix}ViaEmpty" class="muted" style="padding:9px 2px;">Select a Trigger Via above to configure it.</div>
+    <div id="${prefix}ViaApi" class="hidden kv-wrap">
+      <div class="row">
+        <div class="field"><span class="sub-label">URL</span><input id="${prefix}ApiUrl" placeholder="https://..." /></div>
+        <div class="field narrow"><span class="sub-label">Timeout (sec)</span><input id="${prefix}ApiTimeout" type="number" value="5" /></div>
+      </div>
+      <div style="margin-top:8px;">
+        <span class="sub-label">Headers</span>
+        <div id="${prefix}ApiHeadersKv" class="kv-builder"></div>
+        <button type="button" class="ghost small" onclick="kvAddRow('${prefix}ApiHeadersKv')">+ Add header</button>
+      </div>
+    </div>
+    <div id="${prefix}ViaMqtt" class="hidden kv-wrap">
+      <div class="row">
+        <div class="field"><span class="sub-label">Topic</span><input id="${prefix}MqttTopic" /></div>
+        <div class="field narrow"><span class="sub-label">QoS</span>
+          <select id="${prefix}MqttQos"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <div class="field"><span class="sub-label">Host</span><input id="${prefix}MqttHost" /></div>
+        <div class="field narrow"><span class="sub-label">Port</span><input id="${prefix}MqttPort" type="number" value="1883" /></div>
+      </div>
+    </div>
+    <div id="${prefix}ViaOther" class="hidden kv-wrap">
+      <div id="${prefix}OtherKv" class="kv-builder"></div>
+      <button type="button" class="ghost small" onclick="kvAddRow('${prefix}OtherKv')">+ Add field</button>
+    </div>
+  `;
+}
+
+function onTriggerViaChange(prefix) {
+  const via = document.getElementById(`${prefix}TriggerVia`).value;
+  document.getElementById(`${prefix}ViaEmpty`).classList.toggle('hidden', !!via);
+  document.getElementById(`${prefix}ViaApi`).classList.toggle('hidden', via !== 'api');
+  document.getElementById(`${prefix}ViaMqtt`).classList.toggle('hidden', via !== 'mqtt');
+  document.getElementById(`${prefix}ViaOther`).classList.toggle('hidden', via !== 'other');
+  if (via === 'api' && document.getElementById(`${prefix}ApiHeadersKv`).children.length === 0) kvAddRow(`${prefix}ApiHeadersKv`);
+  if (via === 'other' && document.getElementById(`${prefix}OtherKv`).children.length === 0) kvAddRow(`${prefix}OtherKv`);
+}
+
+function onConditionTypeChange(prefix) {
+  const type = document.getElementById(`${prefix}ConditionType`).value;
+  document.getElementById(`${prefix}ConditionKvBox`).classList.toggle('hidden', type !== 'custom');
+  if (type === 'custom' && document.getElementById(`${prefix}ConditionKv`).children.length === 0) kvAddRow(`${prefix}ConditionKv`);
+}
+
+function collectTriggerConfigStructured(prefix) {
+  const via = document.getElementById(`${prefix}TriggerVia`).value;
+  if (via === 'api') {
+    return {
+      url: document.getElementById(`${prefix}ApiUrl`).value || '',
+      timeout: parseInt(document.getElementById(`${prefix}ApiTimeout`).value || '5', 10),
+      headers: kvCollect(`${prefix}ApiHeadersKv`),
+    };
+  }
+  if (via === 'mqtt') {
+    return {
+      topic: document.getElementById(`${prefix}MqttTopic`).value || '',
+      qos: parseInt(document.getElementById(`${prefix}MqttQos`).value, 10),
+      host: document.getElementById(`${prefix}MqttHost`).value || '',
+      port: parseInt(document.getElementById(`${prefix}MqttPort`).value || '1883', 10),
+    };
+  }
+  if (via === 'other') {
+    return kvCollect(`${prefix}OtherKv`);
+  }
+  return null;
+}
+
+function collectCondition(prefix) {
+  const type = document.getElementById(`${prefix}ConditionType`).value;
+  if (type !== 'custom') return null;
+  return kvCollect(`${prefix}ConditionKv`);
+}
+
+function populateTriggerConfigStructured(prefix, via, cfgObj) {
+  document.getElementById(`${prefix}TriggerVia`).value = via || '';
+  onTriggerViaChange(prefix);
+  if (via === 'api') {
+    document.getElementById(`${prefix}ApiUrl`).value = (cfgObj && cfgObj.url) || '';
+    document.getElementById(`${prefix}ApiTimeout`).value = (cfgObj && cfgObj.timeout != null) ? cfgObj.timeout : 5;
+    kvReset(`${prefix}ApiHeadersKv`, (cfgObj && cfgObj.headers) || {});
+  } else if (via === 'mqtt') {
+    document.getElementById(`${prefix}MqttTopic`).value = (cfgObj && cfgObj.topic) || '';
+    document.getElementById(`${prefix}MqttQos`).value = (cfgObj && cfgObj.qos != null) ? cfgObj.qos : 1;
+    document.getElementById(`${prefix}MqttHost`).value = (cfgObj && cfgObj.host) || '';
+    document.getElementById(`${prefix}MqttPort`).value = (cfgObj && cfgObj.port != null) ? cfgObj.port : 1883;
+  } else if (via === 'other') {
+    kvReset(`${prefix}OtherKv`, cfgObj || {});
+  }
+}
+
+function populateCondition(prefix, obj) {
+  const hasData = obj && typeof obj === 'object' && Object.keys(obj).length > 0;
+  document.getElementById(`${prefix}ConditionType`).value = hasData ? 'custom' : 'none';
+  onConditionTypeChange(prefix);
+  if (hasData) kvReset(`${prefix}ConditionKv`, obj);
+}
+
+function collectNewTriggerConfig(prefix) {
+  const medium = document.getElementById(`${prefix}Medium`).value.trim();
+  if (!medium) throw new Error('Medium is required for a trigger config.');
+  return {
+    config_name: document.getElementById(`${prefix}Name`).value || null,
+    medium,
+    enabled: document.getElementById(`${prefix}Enabled`).checked,
+    condition: collectCondition(prefix),
+    trigger_via: document.getElementById(`${prefix}TriggerVia`).value || null,
+    trigger_config: collectTriggerConfigStructured(prefix),
+  };
+}
+
+// ---------- Add form (setup tab) ----------
+
+function resetAddForm() {
+  document.querySelector('input[name="mode"][value="single"]').checked = true;
+  document.querySelector('input[name="cfgMode"][value="new"]').checked = true;
+  document.getElementById('deviceRows').innerHTML = '';
+  deviceRowCount = 0;
+  addDeviceRow();
+  onModeChange();
+  onCfgModeChange();
+  document.getElementById('cfgName').value = '';
+  document.getElementById('cfgMedium').value = '';
+  document.getElementById('cfgTriggerVia').value = '';
+  onTriggerViaChange('cfg');
+  document.getElementById('cfgConditionType').value = 'none';
+  onConditionTypeChange('cfg');
+  document.getElementById('cfgEnabled').checked = false;
+  showMsg('addMsg', '', '');
+}
+
+function onModeChange() {
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  document.getElementById('addDeviceBtn').classList.toggle('hidden', mode !== 'bulk');
+  if (mode === 'single') {
+    document.getElementById('deviceRows').innerHTML = '';
+    deviceRowCount = 0;
+    addDeviceRow();
+  }
+}
+
+function onCfgModeChange() {
+  const mode = document.querySelector('input[name="cfgMode"]:checked').value;
+  document.getElementById('reuseCfgBox').classList.toggle('hidden', mode !== 'reuse');
+  document.getElementById('newCfgBox').classList.toggle('hidden', mode === 'reuse');
+}
+
+function addDeviceRow() {
+  deviceRowCount++;
+  const id = deviceRowCount;
+  const div = document.createElement('div');
+  div.className = 'device-row';
+  div.id = `device-row-${id}`;
+  div.innerHTML = `
+    <div class="device-row-head">
+      <span>Device #${id}</span>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span class="muted">Trigger Active</span>
+        <label class="toggle" style="margin-top:0;">
+          <input type="checkbox" id="dev-${id}-trigger_enabled" checked />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+        <button type="button" class="secondary small" onclick="removeDeviceRow(${id})">Remove</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field"><label>Username</label><input id="dev-${id}-user_name" /></div>
+      <div class="field"><label>Password</label><input id="dev-${id}-password" type="text" /></div>
+      <div class="field"><label>IP Address</label><input id="dev-${id}-ip_address" /></div>
+      <div class="field narrow"><label>Port</label><input id="dev-${id}-port" type="number" /></div>
+      <div class="field"><label>RTSP Path</label><input id="dev-${id}-rtsp_path" /></div>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <div class="field"><label>Purpose <span class="sub">optional</span></label><input id="dev-${id}-purpose" placeholder="e.g. left-angle capture" /></div>
+      <div class="field"><label>Remarks <span class="sub">optional</span></label><input id="dev-${id}-remarks" placeholder="e.g. installed on pole 3" /></div>
+    </div>
+  `;
+  document.getElementById('deviceRows').appendChild(div);
+}
+
+function removeDeviceRow(id) {
+  const el = document.getElementById(`device-row-${id}`);
+  if (el) el.remove();
+  if (document.getElementById('deviceRows').children.length === 0) addDeviceRow();
+}
+
+function collectDevices() {
+  const rows = [...document.getElementById('deviceRows').children];
+  return rows.map(row => {
+    const id = row.id.split('-')[2];
+    const port = document.getElementById(`dev-${id}-port`).value;
+    const purpose = document.getElementById(`dev-${id}-purpose`).value.trim();
+    const remarks = document.getElementById(`dev-${id}-remarks`).value.trim();
+    return {
+      user_name: document.getElementById(`dev-${id}-user_name`).value || null,
+      password: document.getElementById(`dev-${id}-password`).value || null,
+      ip_address: document.getElementById(`dev-${id}-ip_address`).value || null,
+      port: port ? parseInt(port, 10) : null,
+      rtsp_path: document.getElementById(`dev-${id}-rtsp_path`).value || null,
+      extra_data: (purpose || remarks) ? { purpose, remarks } : null,
+      trigger_enabled: document.getElementById(`dev-${id}-trigger_enabled`).checked,
+    };
+  });
+}
+
+async function submitCreate() {
+  showMsg('addMsg', '', '');
+  try {
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+    const cfgMode = document.querySelector('input[name="cfgMode"]:checked').value;
+    const devices = collectDevices();
+    if (devices.length === 0) throw new Error('Add at least one device.');
+
+    if (mode === 'bulk') {
+      if (cfgMode === 'reuse') {
+        const triggerConfigId = document.getElementById('reuseCfgSelect').value;
+        if (!triggerConfigId) throw new Error('Select an existing config to reuse.');
+        for (const device of devices) {
+          await apiFetch(`/cameras/${selectedCameraId}/connected-cameras`, {
+            method: 'POST',
+            body: JSON.stringify({ ...device, trigger_config_id: parseInt(triggerConfigId, 10) }),
+          });
+        }
+      } else {
+        const triggerConfig = collectNewTriggerConfig('cfg');
+        await apiFetch(`/cameras/${selectedCameraId}/connected-cameras/bulk`, {
+          method: 'POST',
+          body: JSON.stringify({ trigger_config: triggerConfig, devices }),
+        });
+      }
+    } else {
+      const device = devices[0];
+      let payload = { ...device };
+      if (cfgMode === 'reuse') {
+        const triggerConfigId = document.getElementById('reuseCfgSelect').value;
+        if (!triggerConfigId) throw new Error('Select an existing config to reuse, or switch to "Create new config".');
+        payload.trigger_config_id = parseInt(triggerConfigId, 10);
+      } else {
+        const hasAnyConfigField = document.getElementById('cfgMedium').value.trim();
+        if (hasAnyConfigField) payload.trigger_config = collectNewTriggerConfig('cfg');
+      }
+      await apiFetch(`/cameras/${selectedCameraId}/connected-cameras`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    }
+
+    showMsg('addMsg', 'Connected camera(s) created successfully.', 'ok');
+    resetAddForm();
+    await Promise.all([loadConnectedCameras(), loadAllTriggerConfigs()]);
+  } catch (e) {
+    showMsg('addMsg', e.message, 'error');
+  }
+}
+
+// ---------- Inline edit: device ----------
+
+function toggleEditDevice(id) {
+  const row = document.getElementById(`edit-row-${id}`);
+  const box = document.getElementById(`edit-box-${id}`);
+  const isHidden = row.classList.contains('hidden');
+  document.querySelectorAll('[id^="edit-row-"]').forEach(r => r.classList.add('hidden'));
+  if (!isHidden) return;
+  const cc = existingConnectedCameras.find(c => c.id === id);
+  box.innerHTML = `
+    <div class="inline-edit">
+      <div class="section-title" style="margin-top:0;">Edit Device #${id}</div>
+      <div class="row">
+        <div class="field"><label>Username</label><input id="editdev-${id}-user_name" value="${cc.user_name || ''}" /></div>
+        <div class="field"><label>Password</label><input id="editdev-${id}-password" placeholder="leave blank to keep" /></div>
+        <div class="field"><label>IP Address</label><input id="editdev-${id}-ip_address" value="${cc.ip_address || ''}" /></div>
+        <div class="field narrow"><label>Port</label><input id="editdev-${id}-port" type="number" value="${cc.port || ''}" /></div>
+        <div class="field"><label>RTSP Path</label><input id="editdev-${id}-rtsp_path" value="${cc.rtsp_path || ''}" /></div>
+        <div class="field narrow"><label>Disabled</label>
+          <select id="editdev-${id}-disabled">
+            <option value="false" ${!cc.disabled ? 'selected' : ''}>false</option>
+            <option value="true" ${cc.disabled ? 'selected' : ''}>true</option>
+          </select>
+        </div>
+        <div class="field narrow">
+          <label>Trigger Active</label>
+          <label class="toggle">
+            <input type="checkbox" id="editdev-${id}-trigger_enabled" ${cc.trigger_enabled ? 'checked' : ''} />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <div class="field"><label>Purpose <span class="sub">optional</span></label><input id="editdev-${id}-purpose" value="${(cc.extra_data && cc.extra_data.purpose) || ''}" /></div>
+        <div class="field"><label>Remarks <span class="sub">optional</span></label><input id="editdev-${id}-remarks" value="${(cc.extra_data && cc.extra_data.remarks) || ''}" /></div>
+      </div>
+      <div style="margin-top:10px;">
+        <button onclick="submitEditDevice(${id})">Save</button>
+        <button class="secondary" onclick="toggleEditDevice(${id})">Cancel</button>
+      </div>
+      <div id="editdev-msg-${id}"></div>
+    </div>
+  `;
+  row.classList.remove('hidden');
+}
+
+async function submitEditDevice(id) {
+  try {
+    const port = document.getElementById(`editdev-${id}-port`).value;
+    const password = document.getElementById(`editdev-${id}-password`).value;
+    const purpose = document.getElementById(`editdev-${id}-purpose`).value.trim();
+    const remarks = document.getElementById(`editdev-${id}-remarks`).value.trim();
+    const payload = {
+      user_name: document.getElementById(`editdev-${id}-user_name`).value || null,
+      ip_address: document.getElementById(`editdev-${id}-ip_address`).value || null,
+      port: port ? parseInt(port, 10) : null,
+      rtsp_path: document.getElementById(`editdev-${id}-rtsp_path`).value || null,
+      disabled: document.getElementById(`editdev-${id}-disabled`).value === 'true',
+      extra_data: (purpose || remarks) ? { purpose, remarks } : null,
+      trigger_enabled: document.getElementById(`editdev-${id}-trigger_enabled`).checked,
+    };
+    if (password) payload.password = password;
+    await apiFetch(`/cameras/connected-cameras/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    await loadConnectedCameras();
+  } catch (e) {
+    showMsg(`editdev-msg-${id}`, e.message, 'error');
+  }
+}
+
+// ---------- Inline edit: trigger config (from a connected camera) ----------
+
+function toggleEditConfig(id) {
+  const row = document.getElementById(`edit-row-${id}`);
+  const box = document.getElementById(`edit-box-${id}`);
+  const isHidden = row.classList.contains('hidden');
+  document.querySelectorAll('[id^="edit-row-"]').forEach(r => r.classList.add('hidden'));
+  if (!isHidden) return;
+  const cc = existingConnectedCameras.find(c => c.id === id);
+  const cfg = cc.trigger_config || {};
+  const isShared = cfg.shared_by_count > 1;
+  const prefix = `ecfg${id}`;
+  box.innerHTML = `
+    <div class="inline-edit">
+      <div class="section-title" style="margin-top:0;">Edit Trigger Config for Device #${id}</div>
+      ${isShared ? `<div class="muted" style="margin-bottom:10px;">This config is shared by ${cfg.shared_by_count} connected cameras.</div>` : ''}
+      <div class="radio-group" style="margin-bottom:10px;">
+        <label><input type="radio" name="scope-${id}" value="only_this" checked> Only this device (auto-detach if shared)</label>
+        <label><input type="radio" name="scope-${id}" value="shared"> Apply to all devices sharing this config</label>
+      </div>
+      <div class="row">
+        <div class="field"><label>Config Name</label><input id="${prefix}Name" value="${cfg.config_name || ''}" /></div>
+        <div class="field"><label>Medium</label><input id="${prefix}Medium" value="${cfg.medium || ''}" /></div>
+        <div class="field" id="${prefix}TriggerViaField"></div>
+        <div class="field narrow" id="${prefix}EnabledField"></div>
+      </div>
+      <div class="field" style="margin-top:10px;" id="${prefix}ConditionField"></div>
+      <div class="field" style="margin-top:10px;" id="${prefix}TriggerConfigField"></div>
+      <div style="margin-top:10px;">
+        <button onclick="submitEditConfig(${id})">Save</button>
+        <button class="secondary" onclick="toggleEditConfig(${id})">Cancel</button>
+      </div>
+      <div id="editcfg-msg-${id}"></div>
+    </div>
+  `;
+  document.getElementById(`${prefix}TriggerViaField`).innerHTML = triggerViaFieldHtml(prefix);
+  document.getElementById(`${prefix}EnabledField`).innerHTML = enabledFieldHtml(prefix, !!cfg.enabled);
+  document.getElementById(`${prefix}ConditionField`).innerHTML = conditionFieldHtml(prefix);
+  document.getElementById(`${prefix}TriggerConfigField`).innerHTML = triggerConfigFieldHtml(prefix);
+  populateTriggerConfigStructured(prefix, cfg.trigger_via, cfg.trigger_config);
+  populateCondition(prefix, cfg.condition);
+  row.classList.remove('hidden');
+}
+
+async function submitEditConfig(id) {
+  try {
+    const scope = document.querySelector(`input[name="scope-${id}"]:checked`).value;
+    const payload = collectNewTriggerConfig(`ecfg${id}`);
+    payload.apply_scope = scope;
+    await apiFetch(`/cameras/connected-cameras/${id}/trigger-config`, { method: 'PUT', body: JSON.stringify(payload) });
+    await Promise.all([loadConnectedCameras(), loadAllTriggerConfigs()]);
+  } catch (e) {
+    showMsg(`editcfg-msg-${id}`, e.message, 'error');
+  }
+}
+
+// ---------- Quick per-device trigger on/off ----------
+
+async function quickToggleTriggerEnabled(id, newValue) {
+  try {
+    await apiFetch(`/cameras/connected-cameras/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ trigger_enabled: newValue }),
+    });
+    await loadConnectedCameras();
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+// ---------- Delete connected camera ----------
+
+async function deleteConnectedCamera(id) {
+  if (!confirm(`Delete connected camera #${id}? This cannot be undone.`)) return;
+  try {
+    await apiFetch(`/cameras/connected-cameras/${id}`, { method: 'DELETE' });
+    await Promise.all([loadConnectedCameras(), loadAllTriggerConfigs()]);
+  } catch (e) {
+    showMsg('cascadeMsg', e.message, 'error');
+  }
+}
+
+// ---------- Trigger Config Library tab ----------
+
+function renderLibraryTable() {
+  const tbody = document.getElementById('libTableBody');
+  const emptyMsg = document.getElementById('libEmptyMsg');
+  document.getElementById('libCountHint').textContent = `${allTriggerConfigs.length} config(s)`;
+  tbody.innerHTML = '';
+  if (allTriggerConfigs.length === 0) {
+    emptyMsg.classList.remove('hidden');
+    return;
+  }
+  emptyMsg.classList.add('hidden');
+  allTriggerConfigs.forEach(cfg => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>
+        <div class="cell-main">${cfg.config_name || '<span class="muted">(unnamed)</span>'}</div>
+        <div class="cell-sub">#${cfg.id}</div>
+      </td>
+      <td>${cfg.medium}</td>
+      <td>${cfg.trigger_via || '-'}</td>
+      <td><span class="badge ${cfg.enabled ? 'on' : 'off'}">${cfg.enabled}</span></td>
+      <td><span class="badge count">${cfg.shared_by_count}</span></td>
+      <td class="actions" style="justify-content:flex-end;">
+        <button class="secondary small" onclick="toggleLibEdit(${cfg.id})">Edit</button>
+        <button class="danger small" onclick="deleteLibraryConfig(${cfg.id})">Delete</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+    const editRow = document.createElement('tr');
+    editRow.id = `lib-edit-row-${cfg.id}`;
+    editRow.className = 'hidden';
+    editRow.innerHTML = `<td colspan="6"><div id="lib-edit-box-${cfg.id}"></div></td>`;
+    tbody.appendChild(editRow);
+  });
+}
+
+async function submitCreateLibraryConfig() {
+  showMsg('libCreateMsg', '', '');
+  try {
+    const payload = collectNewTriggerConfig('libcfg');
+    await apiFetch('/trigger-configs', { method: 'POST', body: JSON.stringify(payload) });
+    document.getElementById('libcfgName').value = '';
+    document.getElementById('libcfgMedium').value = '';
+    document.getElementById('libcfgTriggerVia').value = '';
+    onTriggerViaChange('libcfg');
+    document.getElementById('libcfgConditionType').value = 'none';
+    onConditionTypeChange('libcfg');
+    document.getElementById('libcfgEnabled').checked = false;
+    showMsg('libCreateMsg', 'Trigger config created.', 'ok');
+    await loadAllTriggerConfigs();
+    renderLibraryTable();
+  } catch (e) {
+    showMsg('libCreateMsg', e.message, 'error');
+  }
+}
+
+function toggleLibEdit(id) {
+  const row = document.getElementById(`lib-edit-row-${id}`);
+  const box = document.getElementById(`lib-edit-box-${id}`);
+  const isHidden = row.classList.contains('hidden');
+  document.querySelectorAll('[id^="lib-edit-row-"]').forEach(r => r.classList.add('hidden'));
+  if (!isHidden) return;
+  const cfg = allTriggerConfigs.find(c => c.id === id);
+  const prefix = `lecfg${id}`;
+  box.innerHTML = `
+    <div class="inline-edit">
+      <div class="section-title" style="margin-top:0;">Edit Trigger Config #${id}</div>
+      ${cfg.shared_by_count > 0 ? `<div class="muted" style="margin-bottom:10px;">Linked to ${cfg.shared_by_count} connected camera(s) - saving here edits it for all of them.</div>` : ''}
+      <div class="row">
+        <div class="field"><label>Config Name</label><input id="${prefix}Name" value="${cfg.config_name || ''}" /></div>
+        <div class="field"><label>Medium</label><input id="${prefix}Medium" value="${cfg.medium || ''}" /></div>
+        <div class="field" id="${prefix}TriggerViaField"></div>
+        <div class="field narrow" id="${prefix}EnabledField"></div>
+      </div>
+      <div class="field" style="margin-top:10px;" id="${prefix}ConditionField"></div>
+      <div class="field" style="margin-top:10px;" id="${prefix}TriggerConfigField"></div>
+      <div style="margin-top:10px;">
+        <button onclick="submitLibEdit(${id})">Save</button>
+        <button class="secondary" onclick="toggleLibEdit(${id})">Cancel</button>
+      </div>
+      <div id="libedit-msg-${id}"></div>
+    </div>
+  `;
+  document.getElementById(`${prefix}TriggerViaField`).innerHTML = triggerViaFieldHtml(prefix);
+  document.getElementById(`${prefix}EnabledField`).innerHTML = enabledFieldHtml(prefix, !!cfg.enabled);
+  document.getElementById(`${prefix}ConditionField`).innerHTML = conditionFieldHtml(prefix);
+  document.getElementById(`${prefix}TriggerConfigField`).innerHTML = triggerConfigFieldHtml(prefix);
+  populateTriggerConfigStructured(prefix, cfg.trigger_via, cfg.trigger_config);
+  populateCondition(prefix, cfg.condition);
+  row.classList.remove('hidden');
+}
+
+async function submitLibEdit(id) {
+  try {
+    const payload = collectNewTriggerConfig(`lecfg${id}`);
+    await apiFetch(`/trigger-configs/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    await loadAllTriggerConfigs();
+    renderLibraryTable();
+    if (selectedCameraId) await loadConnectedCameras();
+  } catch (e) {
+    showMsg(`libedit-msg-${id}`, e.message, 'error');
+  }
+}
+
+async function deleteLibraryConfig(id) {
+  if (!confirm(`Delete trigger config #${id}? This only works if no connected camera uses it.`)) return;
+  showMsg('libMsg', '', '');
+  try {
+    await apiFetch(`/trigger-configs/${id}`, { method: 'DELETE' });
+    await loadAllTriggerConfigs();
+    renderLibraryTable();
+  } catch (e) {
+    showMsg('libMsg', e.message, 'error');
+  }
+}
+
+// ---------- Init ----------
+
+function initStructuredFields() {
+  document.getElementById('cfgTriggerViaField').innerHTML = triggerViaFieldHtml('cfg');
+  document.getElementById('cfgEnabledField').innerHTML = enabledFieldHtml('cfg', false);
+  document.getElementById('cfgConditionField').innerHTML = conditionFieldHtml('cfg');
+  document.getElementById('cfgTriggerConfigField').innerHTML = triggerConfigFieldHtml('cfg');
+  onTriggerViaChange('cfg');
+  onConditionTypeChange('cfg');
+
+  document.getElementById('libcfgTriggerViaField').innerHTML = triggerViaFieldHtml('libcfg');
+  document.getElementById('libcfgEnabledField').innerHTML = enabledFieldHtml('libcfg', false);
+  document.getElementById('libcfgConditionField').innerHTML = conditionFieldHtml('libcfg');
+  document.getElementById('libcfgTriggerConfigField').innerHTML = triggerConfigFieldHtml('libcfg');
+  onTriggerViaChange('libcfg');
+  onConditionTypeChange('libcfg');
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const savedBase = localStorage.getItem('rp_api_base');
+  if (savedBase) document.getElementById('apiBase').value = savedBase;
+  document.getElementById('apiBase').addEventListener('change', e => localStorage.setItem('rp_api_base', e.target.value));
+  initStructuredFields();
+  addDeviceRow();
+  if (token) onLoggedIn().catch(() => logout());
+});
+</script>
+</body>
+</html>

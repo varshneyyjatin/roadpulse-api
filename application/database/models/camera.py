@@ -52,5 +52,6 @@ class MstCamera(Base):
     # Relationships
     checkpoint = relationship("MstCheckpoint", back_populates="cameras") 
     location = relationship("MstLocation", back_populates="cameras") 
-    compute_box = relationship("MstComputeBox", back_populates="cameras") 
+    compute_box = relationship("MstComputeBox", back_populates="cameras")
     device_health = relationship("TrnDeviceHealth", back_populates= "cameras")
+    connected_cameras = relationship("MstConnectedCamera", back_populates="camera")

@@ -8,6 +8,8 @@ from .vehicle import MstVehicle
 from .watchlist import MstWatchlist
 from .checkpoint import MstCheckpoint
 from .camera import MstCamera
+from .trigger_config import MstTriggerConfig
+from .connected_camera import MstConnectedCamera
 from .compute_box import MstComputeBox
 from .alert import MstAlert
 from .notification import MstNotification
@@ -19,3 +21,4 @@ from .transactions.subscription import TrnSubscription, TrnSubscriptionHistory
 from .transactions.global_feature_launch import TrnGlobalLaunch
 from .transactions.notification_tracker import TrnNotificationTracker
 from .transactions.user_notification_preferences import TrnUserNotificationPreferences
+from .transactions.proof_asset import TrnProofAsset
