@@ -194,9 +194,10 @@ def get_vehicle_logs(
     )
 
     # ── 5. Pagination metadata ────────────────────────────────────────────
-    use_expanded_pagination = bool(
-        request.plate_number and request.scope == schemas.ScopeEnum.report
-    )
+    # Report scope always expands each vehicle's history_data into one row per
+    # detection (not just plate_number searches) - so a vehicle seen 3 times a
+    # day shows all 3 rows in a report, not just the latest.
+    use_expanded_pagination = bool(request.scope == schemas.ScopeEnum.report)
 
     total_records = crud.get_vehicle_logs_count(
         db,
@@ -207,8 +208,9 @@ def get_vehicle_logs(
         end_date=end_dt,
         is_blacklisted=request.is_blacklisted,
         is_whitelisted=request.is_whitelisted,
-        plate_number=request.plate_number if use_expanded_pagination else None,
+        plate_number=request.plate_number,
         direction=request.direction,
+        expand_history=use_expanded_pagination,
     )
 
     total_pages = (
@@ -301,16 +303,21 @@ def get_vehicle_logs(
         "summary_data": result,
     }
 
-@router.get("/evidence/{proof_asset_id}")
+@router.get("/evidence/{proof_asset_id}/{snapshot_index}")
 def get_evidence_image(
     proof_asset_id: int,
+    snapshot_index: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    Stream a proof/evidence image file for the "Evidence" dashboard column.
-    Requires JWT auth (same as the rest of the dashboard); a manager can only
-    access evidence belonging to their own company, a creator can access any.
+    Stream one proof/evidence image file for the "Evidence" dashboard column.
+
+    A single trn_proof_asset row now holds a JSON list of snapshots (one detection
+    event can carry images from several trigger cameras), so asset_path is a list
+    of {"id": triggerCameraId, "path": ...} - snapshot_index picks which entry to
+    stream. Requires JWT auth (same as the rest of the dashboard); a manager can
+    only access evidence belonging to their own company, a creator can access any.
     """
     match = crud.get_proof_asset_with_company(db, proof_asset_id)
     if not match:
@@ -325,9 +332,17 @@ def get_evidence_image(
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
-    file_path = Path(MEDIA_ROOT).parent / proof_asset.asset_path
+    snapshots = proof_asset.asset_path or []
+    if snapshot_index < 0 or snapshot_index >= len(snapshots):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence snapshot not found")
+
+    relative_path = snapshots[snapshot_index].get("path")
+    if not relative_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence snapshot not found")
+
+    file_path = Path(MEDIA_ROOT).parent / relative_path
     if not file_path.is_file():
-        logger.error("Evidence Missing On Disk :: asset=%s path=%s", proof_asset_id, file_path)
+        logger.error("Evidence Missing On Disk :: asset=%s index=%s path=%s", proof_asset_id, snapshot_index, file_path)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found on disk")
 
     return FileResponse(file_path)
@@ -416,15 +431,17 @@ _EVIDENCE_TIME_TOLERANCE_SECONDS = 60
 
 def _evidence_lookup_for_logs(db: Session, logs: list) -> dict:
     """
-    Build a {(checkpoint_id, vehicle_number, last_seen): [proof_asset_id, ...]} lookup for
-    the "Evidence" gallery - only cameras with an active connected-camera trigger contribute.
+    Build a {(checkpoint_id, vehicle_number, last_seen): [{"asset_id", "index"}, ...]}
+    lookup for the "Evidence" gallery - only cameras with an active connected-camera
+    trigger contribute.
 
     Matching is on (checkpoint, plate) exactly, and on detection_time vs last_seen within
     +/- _EVIDENCE_TIME_TOLERANCE_SECONDS (edge boxes call /vehicle-detection and
     /proof-asset as two separate requests for the same physical event, so their timestamps
-    can differ by a second or two - exact equality is too strict). A single detection can
-    have MULTIPLE proof assets (several connected cameras each capturing their own frame for
-    the same event), so every match within tolerance is collected, not just one.
+    can differ by a second or two - exact equality is too strict). One trn_proof_asset row
+    can itself hold MULTIPLE snapshots (several trigger cameras each capturing their own
+    frame for the same event) in its asset_path JSON list, so every matched row is expanded
+    into one {asset_id, index} entry per snapshot it contains.
     """
     checkpoint_ids = {log.checkpoint_id for log in logs if log.checkpoint_id}
     vehicle_numbers = {log.plate_number for log in logs if log.plate_number}
@@ -448,21 +465,21 @@ def _evidence_lookup_for_logs(db: Session, logs: list) -> dict:
     for asset in proof_assets:
         checkpoint_id = camera_checkpoint_map.get(asset.camera_id)
         if checkpoint_id is not None:
-            candidates.setdefault((checkpoint_id, asset.vehicle_number), []).append(
-                (asset.detection_time, asset.id)
-            )
+            candidates.setdefault((checkpoint_id, asset.vehicle_number), []).append(asset)
 
     lookup: dict = {}
     for log in logs:
         if not log.checkpoint_id or not log.plate_number or not log.last_seen:
             continue
         matches = candidates.get((log.checkpoint_id, log.plate_number), [])
-        matched_ids = [
-            asset_id for detection_time, asset_id in matches
-            if abs((detection_time - log.last_seen).total_seconds()) <= _EVIDENCE_TIME_TOLERANCE_SECONDS
+        matched_entries = [
+            {"asset_id": asset.id, "index": idx}
+            for asset in matches
+            if abs((asset.detection_time - log.last_seen).total_seconds()) <= _EVIDENCE_TIME_TOLERANCE_SECONDS
+            for idx in range(len(asset.asset_path or []))
         ]
-        if matched_ids:
-            lookup[(log.checkpoint_id, log.plate_number, log.last_seen)] = matched_ids
+        if matched_entries:
+            lookup[(log.checkpoint_id, log.plate_number, log.last_seen)] = matched_entries
 
     logger.info("Evidence Lookup :: logs_matched_with_evidence=%s / %s", len(lookup), len(logs))
     return lookup
@@ -513,7 +530,7 @@ def _build_result(
                 "is_revised": bool(log.is_revised),
                 "direction": _extract_direction(history_entry),
                 "timeline": [],
-                "evidence_asset_ids": [],
+                "evidence_assets": [],
             }
             if include_vehicle_type:
                 row["vehicle_type"] = _vehicle_type(picture_data)
@@ -573,7 +590,7 @@ def _build_result(
                 "is_revised": bool(log.is_revised),
                 "direction": _extract_direction(log.latest_data),
                 "timeline": timeline,
-                "evidence_asset_ids": evidence_lookup.get(
+                "evidence_assets": evidence_lookup.get(
                     (log.checkpoint_id, log.plate_number, log.last_seen), []
                 ),
             }

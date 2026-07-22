@@ -261,10 +261,14 @@ def get_user_access_control(
     else:
         accessible_checkpoints = []
     
-    # Get cameras for accessible checkpoints
+    # Get cameras for accessible checkpoints (with connected/trigger cameras eager-loaded,
+    # so the dashboard's Camera Details modal can show a "Connected Cameras" column)
     from application.database.models.camera import MstCamera
+    from sqlalchemy.orm import joinedload
     accessible_checkpoint_ids = [cp.checkpoint_id for cp in accessible_checkpoints]
-    cameras_for_checkpoints = db.query(MstCamera).filter(
+    cameras_for_checkpoints = db.query(MstCamera).options(
+        joinedload(MstCamera.connected_cameras)
+    ).filter(
         MstCamera.checkpoint_id.in_(accessible_checkpoint_ids),
         MstCamera.disabled == False,
         MstCamera.is_deleted == False
@@ -318,7 +322,19 @@ def get_user_access_control(
                             "camera_name": cam.camera_name,
                             "camera_type": cam.camera_type,
                             "camera_model": cam.camera_model,
-                            "ip_address": cam.ip_address
+                            "ip_address": cam.ip_address,
+                            "connected_cameras": [
+                                {
+                                    "id": cc.id,
+                                    "user_name": cc.user_name,
+                                    "ip_address": cc.ip_address,
+                                    "port": cc.port,
+                                    "rtsp_path": cc.rtsp_path,
+                                    "trigger_enabled": cc.trigger_enabled,
+                                }
+                                for cc in cam.connected_cameras
+                                if not cc.is_deleted and not cc.disabled
+                            ]
                         }
                         for cam in cameras_for_checkpoints if cam.checkpoint_id == cp.checkpoint_id
                     ]
