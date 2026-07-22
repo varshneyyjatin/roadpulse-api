@@ -438,11 +438,14 @@ def get_vehicle_logs_count(
     is_whitelisted: Optional[bool] = None,
     plate_number: Optional[str] = None,
     direction: Optional[str] = None,
+    expand_history: bool = False,
 ) -> int:
     """
     Get total count of vehicle logs matching the filters.
-    When plate_number is provided, counts history_data entries instead of log records.
-    
+    When expand_history is True, counts history_data entries (one per detection)
+    instead of log records - must match whatever get_vehicle_logs_with_blacklist_expanded
+    would return, regardless of whether plate_number is also filtering the set.
+
     Args:
         db: Database session
         company_id: Company ID for blacklist check
@@ -453,9 +456,10 @@ def get_vehicle_logs_count(
         is_blacklisted: Filter by blacklisted status (None means all)
         is_whitelisted: Filter by whitelisted status (None means all)
         plate_number: Filter by vehicle plate number (None means all)
-        
+        expand_history: Count history_data entries instead of log records
+
     Returns:
-        Total count of matching records (history_data entries if plate_number provided, else log records)
+        Total count of matching records (history_data entries if expand_history, else log records)
     """
     if checkpoint_ids is not None and len(checkpoint_ids) == 0:
         return 0
@@ -505,8 +509,8 @@ def get_vehicle_logs_count(
             func.lower(_nested_dir) == direction,
         ))
 
-    # If plate_number is provided, count history_data entries instead of log records
-    if plate_number:
+    # If expanding history, count history_data entries instead of log records
+    if expand_history:
         logs = query.all()
         total_count = 0
         for log in logs:
