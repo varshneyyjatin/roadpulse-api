@@ -32,7 +32,7 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from PIL import Image as PILImage
 from sqlalchemy.orm import Session
-from application.auth.utils import get_current_user
+from application.auth.utils import get_current_user, user_has_component_view
 from application.dashboard import crud, schemas, utils
 from application.database.models.checkpoint import MstCheckpoint
 from application.database.models.location import MstLocation
@@ -252,11 +252,16 @@ def get_vehicle_logs(
         )
 
     # ── 7. Build response payload ─────────────────────────────────────────
+    # Creator always sees vehicle_type; other roles need explicit view access to
+    # comp007 ("Dashboard : Vehicle Classification Column"), granted via TrnAccessControl.
+    include_vehicle_type = (current_user.role or "").lower() == "creator" or user_has_component_view(
+        db, current_user.user_id, "comp007"
+    )
     result, image_paths = _build_result(
         db=db,
         use_expanded=use_expanded_pagination,
         entries=raw_entries if use_expanded_pagination else raw_logs,
-        include_vehicle_type=(current_user.role or "").lower() == "creator",
+        include_vehicle_type=include_vehicle_type,
     )
 
     # ── 8. Presign all collected image paths in one batch ─────────────────
@@ -1015,42 +1020,101 @@ def generate_excel_report(
     n_cols   = 9 if has_direction else 8
     last_col = "I" if has_direction else "H"
 
-    # ── Title row (row 1) ─────────────────────────────────────────────────
+    # ── Accent stripe (row 1) + Title (row 2) ────────────────────────────
+    # Row 1: thin vivid stripe — acts as the colored top-border accent.
     ws.merge_cells(f"A1:{last_col}1")
-    c = ws["A1"]
-    c.value = "ROADPULSE – Vehicle Detection Report"
-    c.font  = Font(name="Arial", bold=True, size=18, color="FFFFFF")
-    c.fill  = PatternFill(start_color="2C3E50", end_color="2C3E50", fill_type="solid")
-    c.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 40
+    accent = ws["A1"]
+    accent.fill   = PatternFill(start_color="2E86C1", end_color="2E86C1", fill_type="solid")
+    accent.border = Border(
+        left=Side(style="medium",  color="2E86C1"),
+        right=Side(style="medium", color="2E86C1"),
+    )
+    ws.row_dimensions[1].height = 6
 
-    # ── Date-range subtitle (row 2) ───────────────────────────────────────
+    # Row 2: main title — deep premium navy, large bold white text.
     ws.merge_cells(f"A2:{last_col}2")
     c = ws["A2"]
+    c.value = "ROADPULSE  –  Vehicle Detection Report"
+    c.font  = Font(name="Arial", bold=True, size=19, color="FFFFFF")
+    c.fill  = PatternFill(start_color="1A252F", end_color="1A252F", fill_type="solid")
+    c.alignment = Alignment(horizontal="center", vertical="center")
+    c.border = Border(
+        left=Side(style="medium",  color="1A252F"),
+        right=Side(style="medium", color="1A252F"),
+        top=Side(style="medium",   color="1A252F"),
+        bottom=Side(style="medium",color="2C3E50"),
+    )
+    ws.row_dimensions[2].height = 46
 
+    # ── Summary panel (rows 3–N) ─────────────────────────────────────────
+    # Unified dark block flowing from title. No dividers, no underlines.
+    # Label (A–C): muted silver, right-aligned.
+    # Value (D–last_col): bright white bold, left-aligned.
+    # Thin accent tick (left border) ties to the top stripe.
     def _fmt(d) -> str:
         if isinstance(d, datetime):
-            return d.strftime("%d %B %Y %H:%M:%S")
+            return d.strftime("%d %B %Y  %H:%M:%S")
         if isinstance(d, date):
             return d.strftime("%d %B %Y")
         return ""
 
     if start_date and end_date:
-        date_label = f"Report Period: {_fmt(start_date)}  →  {_fmt(end_date)}"
+        date_value = f"{_fmt(start_date)}   ->   {_fmt(end_date)}"
     elif start_date:
-        date_label = f"Report Period: From {_fmt(start_date)}"
+        date_value = f"From  {_fmt(start_date)}"
     elif end_date:
-        date_label = f"Report Period: Until {_fmt(end_date)}"
+        date_value = f"Until  {_fmt(end_date)}"
     else:
-        date_label = "Report Period: All Time"
+        date_value = "All Time"
 
-    c.value = date_label
-    c.font  = Font(name="Arial", bold=True, size=11, color="2C3E50")
-    c.fill  = PatternFill(start_color="ECF0F1", end_color="ECF0F1", fill_type="solid")
-    c.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[2].height = 25
+    total_vehicles = len(data)
+    summary_rows = [
+        ("Reporting Period",       date_value,            "5D6D7E"),
+        ("Total Vehicles",         f"{total_vehicles:,}", "1A252F"),
+    ]
+    if has_direction:
+        in_count  = sum(1 for r in data if r.get("direction") == "in")
+        out_count = sum(1 for r in data if r.get("direction") == "out")
+        summary_rows += [
+            ("IN Direction Vehicles",  f"{in_count:,}",  "1A5276"),
+            ("OUT Direction Vehicles", f"{out_count:,}", "784212"),
+        ]
 
-    # ── Column headers (row 3) ────────────────────────────────────────────
+    # header_row = column-headers row; data_start = first data row
+    # Summary starts at row 3 (rows 1-2 are accent stripe + title).
+    header_row = 3 + len(summary_rows)
+    data_start = header_row + 1
+
+    _white      = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    _no_border  = Border(
+        left=Side(style="thin", color="FFFFFF"),
+        right=Side(style="thin", color="FFFFFF"),
+        top=Side(style="thin",   color="FFFFFF"),
+        bottom=Side(style="thin",color="FFFFFF"),
+    )
+
+    for i, (label, value, val_fg) in enumerate(summary_rows):
+        row = i + 3
+
+        ws.merge_cells(f"A{row}:C{row}")
+        lbl_cell = ws[f"A{row}"]
+        lbl_cell.value     = f"{label}  :"
+        lbl_cell.font      = Font(name="Arial", size=10, color="7F8C8D")
+        lbl_cell.fill      = _white
+        lbl_cell.alignment = Alignment(horizontal="right", vertical="center")
+        lbl_cell.border    = _no_border
+
+        ws.merge_cells(f"D{row}:{last_col}{row}")
+        val_cell = ws[f"D{row}"]
+        val_cell.value     = value
+        val_cell.font      = Font(name="Arial", bold=True, size=11, color=val_fg)
+        val_cell.fill      = _white
+        val_cell.alignment = Alignment(horizontal="left", vertical="center")
+        val_cell.border    = _no_border
+
+        ws.row_dimensions[row].height = 24
+
+    # ── Column headers ────────────────────────────────────────────────────
     headers = [
         "Location Name",    # A
         "Checkpoint Name",  # B
@@ -1069,14 +1133,14 @@ def generate_excel_report(
     header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     for col, header in enumerate(headers, 1):
-        cell = ws.cell(row=3, column=col)
+        cell = ws.cell(row=header_row, column=col)
         cell.value = header
         cell.fill  = header_fill
         cell.font  = header_font
         cell.alignment = header_align
         cell.border = thick_border
 
-    ws.row_dimensions[3].height = 30
+    ws.row_dimensions[header_row].height = 30
 
     # Column widths (characters).
     col_widths = {
@@ -1094,7 +1158,7 @@ def generate_excel_report(
     for col, width in col_widths.items():
         ws.column_dimensions[col].width = width
 
-    # ── Data rows (starting row 4) ────────────────────────────────────────
+    # ── Data rows ────────────────────────────────────────────────────────
     even_fill = PatternFill(start_color="F7F9F9", end_color="F7F9F9", fill_type="solid")
     odd_fill  = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
 
@@ -1108,7 +1172,7 @@ def generate_excel_report(
     _coloured_cols = {7, 8}    | ({9} if has_direction else set())
 
     for idx, record in enumerate(data):
-        row = idx + 4
+        row = idx + data_start
 
         # ── Text cells ────────────────────────────────────────────────
         ws.cell(row=row, column=1).value = record.get("location_name", "")
@@ -1193,7 +1257,7 @@ def generate_excel_report(
                 cell.fill = row_fill
 
     # ── Footer row ────────────────────────────────────────────────────────
-    footer_row = len(data) + 4
+    footer_row = len(data) + data_start
     ws.merge_cells(f"A{footer_row}:{last_col}{footer_row}")
     f_cell = ws.cell(row=footer_row, column=1)
     f_cell.value = (
@@ -1208,7 +1272,7 @@ def generate_excel_report(
     f_cell.border    = thick_border
     ws.row_dimensions[footer_row].height = 25
 
-    ws.freeze_panes = "A4"
+    ws.freeze_panes = f"A{data_start}"
 
     # ── Serialise to buffer ───────────────────────────────────────────────
     buf = io.BytesIO()

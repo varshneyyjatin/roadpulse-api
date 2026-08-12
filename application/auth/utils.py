@@ -74,6 +74,44 @@ def decode_access_token(token: str) -> Optional[dict]:
         logger.warning("Token Verification Failed :: Invalid token")
         return None
 
+def user_has_component_view(db: Session, user_id: int, component_code: str) -> bool:
+    """
+    Check whether a user has view access to a specific UI component (by component_code),
+    via their TrnAccessControl component-type entry (NULL access_data = all components,
+    otherwise access_data holds {"access_ids": [...]} of MstComponent.component_id values).
+
+    Callers should bypass this entirely for the 'creator' role, which always has full access.
+    """
+    import json
+    from application.database.models.transactions.access_control import TrnAccessControl
+    from application.database.models.component import MstComponent
+
+    entry = db.query(TrnAccessControl).filter(
+        TrnAccessControl.user_id == user_id,
+        TrnAccessControl.access_type == "component",
+        TrnAccessControl.disabled == False,
+        TrnAccessControl.is_deleted == False,
+    ).first()
+
+    if not entry or not entry.can_view:
+        return False
+
+    if entry.access_data is None:
+        return True
+
+    try:
+        access_ids = json.loads(entry.access_data).get("access_ids", [])
+    except (ValueError, TypeError):
+        return False
+
+    component = db.query(MstComponent).filter(
+        MstComponent.component_code == component_code,
+        MstComponent.disabled == False,
+        MstComponent.is_deleted == False,
+    ).first()
+
+    return bool(component and component.component_id in access_ids)
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: Session = Depends(get_db)
