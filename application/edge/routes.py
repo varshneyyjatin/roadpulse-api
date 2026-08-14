@@ -433,11 +433,16 @@ async def upload_proof_asset(
     """
     Upload proof/evidence images for a vehicle detection event.
 
-    The edge box posts one JSON body per detection, carrying a base64-encoded
-    snapshot from each trigger/connected camera that fired. Every snapshot is
-    saved to disk under media/evidence/{location}/{date}/{device_id}/{filename}
-    and all of them are recorded together as one trn_proof_asset row, with
-    asset_path holding a JSON list of {"id": triggerCameraId, "path": ...}.
+    The edge box posts one JSON body per detection, carrying a snapshot from
+    each trigger/connected camera that fired. Each snapshot's
+    triggerCameraImage is handled one of two ways:
+      - Valid base64 image data: decoded and saved to disk under
+        media/evidence/{location}/{date}/{device_id}/{filename}.
+      - Anything else (e.g. an already-known file path/reference): stored
+        exactly as received, with no decode/disk-write attempt.
+    Either way, all snapshots for the event are recorded together as one
+    trn_proof_asset row, with asset_path holding a JSON list of
+    {"id": triggerCameraId, "path": ...}.
     """
     cam_id = payload.camId
     vehicle_number = payload.plateNumber
@@ -495,10 +500,14 @@ async def upload_proof_asset(
             try:
                 image_bytes, extension = decode_base64_image(snapshot.triggerCameraImage)
             except ValueError as e:
-                logger.error(
+                # Not valid base64 image data -- treat it as a raw path/reference
+                # instead of image content, and store it exactly as received.
+                # No decode, no disk write.
+                logger.warning(
                     f"Proof Asset Upload :: CamID -> {cam_id} :: TriggerCameraID -> {trigger_camera_id} "
-                    f":: Error -> {str(e)}, skipping this snapshot"
+                    f":: Warning -> Not valid base64 ({str(e)}), saving raw value as-is -> {snapshot.triggerCameraImage}"
                 )
+                saved_assets.append({"id": trigger_camera_id, "path": snapshot.triggerCameraImage})
                 continue
 
             file_path = build_proof_asset_path(

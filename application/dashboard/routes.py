@@ -26,7 +26,7 @@ from typing import Optional
 
 import openpyxl
 import requests
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, Response
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -321,13 +321,20 @@ def get_evidence_image(
     db: Session = Depends(get_db),
 ):
     """
-    Stream one proof/evidence image file for the "Evidence" dashboard column.
+    Serve one proof/evidence image for the "Evidence" dashboard column.
 
     A single trn_proof_asset row now holds a JSON list of snapshots (one detection
     event can carry images from several trigger cameras), so asset_path is a list
     of {"id": triggerCameraId, "path": ...} - snapshot_index picks which entry to
-    stream. Requires JWT auth (same as the rest of the dashboard); a manager can
+    serve. Requires JWT auth (same as the rest of the dashboard); a manager can
     only access evidence belonging to their own company, a creator can access any.
+
+    Each snapshot's path is one of two things, told apart by its prefix:
+      - "media/evidence/..." -> a local-disk file (MEDIA_ROOT-relative) on this
+        server -> streamed directly.
+      - anything else, e.g. "evidence/CAM-1-1/..." -> a raw MinIO object key ->
+        redirected to a short-lived presigned URL (same mechanism as the
+        vehicle/plate crop images elsewhere in this response).
     """
     match = crud.get_proof_asset_with_company(db, proof_asset_id)
     if not match:
@@ -349,6 +356,19 @@ def get_evidence_image(
     relative_path = snapshots[snapshot_index].get("path")
     if not relative_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence snapshot not found")
+
+    if not relative_path.startswith("media/"):
+        # Downloaded and served here (not redirected) -- the browser never
+        # talks to MinIO directly, so its forwarded `Authorization` header
+        # (this endpoint requires JWT auth) can never collide with MinIO's
+        # own presigned-URL signature validation. See download_object()'s
+        # docstring for the Safari/iOS symptom this avoids.
+        try:
+            content, content_type = get_storage().download_object(relative_path)
+        except Exception as e:
+            logger.error("Evidence Missing In Storage :: asset=%s index=%s key=%s :: error=%s", proof_asset_id, snapshot_index, relative_path, e)
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found in storage")
+        return Response(content=content, media_type=content_type)
 
     file_path = Path(MEDIA_ROOT).parent / relative_path
     if not file_path.is_file():
@@ -1116,9 +1136,7 @@ def generate_excel_report(
         val_cell.fill      = _white
         val_cell.alignment = Alignment(horizontal="left", vertical="center")
         val_cell.border    = _no_border
-
         ws.row_dimensions[row].height = 24
-
     # ── Column headers ────────────────────────────────────────────────────
     headers = [
         "Location Name",    # A

@@ -16,7 +16,10 @@ class S3Storage:
     
     def __init__(self):
         """Initialize S3 client with configuration."""
-        endpoint_url = f"http://{config.S3_HOST}:{config.S3_PORT}"
+        # cdn-anpr.ttpltech.in is a public CDN/reverse-proxy in front of the
+        # actual MinIO instance, reachable over plain https on the default
+        # port (443) -- not the internal :9000 MinIO port.
+        endpoint_url = f"https://{config.S3_HOST}"
         self.s3_client = boto3.client(
             's3',
             endpoint_url=endpoint_url,
@@ -57,6 +60,24 @@ class S3Storage:
             logger.error(f"Unexpected error generating presigned URL :: Key -> {object_key} :: Error -> {str(e)}")
             return None
     
+    def download_object(self, object_key: str) -> tuple[bytes, str]:
+        """
+        Fetch an object's raw bytes directly (server-to-server), instead of
+        handing the client a presigned URL to fetch themselves.
+
+        Needed specifically for JWT-protected endpoints that redirect to
+        MinIO: some browsers (observed on Safari/iOS) forward the caller's
+        `Authorization` header through a cross-origin redirect, and MinIO
+        then rejects the presigned-URL query-string signature because of
+        that unexpected header (403), even though the signature itself is
+        valid. Downloading here avoids the browser ever talking to MinIO
+        directly, so no such header can leak into that request.
+        """
+        obj = self.s3_client.get_object(Bucket=self.bucket_name, Key=object_key)
+        content = obj["Body"].read()
+        content_type = obj.get("ContentType") or "application/octet-stream"
+        return content, content_type
+
     def _generate_single_url(self, key: str, expiration: int) -> tuple[str, Optional[str]]:
         """Helper to generate single presigned URL."""
         if not key:
