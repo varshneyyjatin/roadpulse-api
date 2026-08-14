@@ -2,8 +2,10 @@
 S3/MinIO Storage Helper for generating presigned URLs.
 """
 import boto3
+from botocore.client import Config
 from botocore.exceptions import ClientError
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from application.helpers.logger import get_logger
 import config
@@ -13,22 +15,35 @@ logger = get_logger("storage")
 
 class S3Storage:
     """S3/MinIO storage client for file operations."""
-    
+
     def __init__(self):
         """Initialize S3 client with configuration."""
-        # cdn-anpr.ttpltech.in is a public CDN/reverse-proxy in front of the
-        # actual MinIO instance, reachable over plain https on the default
-        # port (443) -- not the internal :9000 MinIO port.
-        endpoint_url = f"https://{config.S3_HOST}"
+        # The API talks to MinIO over its internal address (S3_HOST:S3_PORT,
+        # e.g. the "minio" Docker service name) -- that hostname isn't
+        # reachable from outside the network. Presigned URLs are generated
+        # against that internal endpoint, then rewritten to S3_PUB_URL (the
+        # public CDN/reverse-proxy in front of MinIO) before being handed to
+        # clients. This rewrite only preserves a valid signature under SigV2
+        # (signature_version="s3"), since SigV2 doesn't sign the Host header
+        # the way SigV4 does.
+        endpoint_url = f"http://{config.S3_HOST}:{config.S3_PORT}"
+        self.public_base_url = (config.S3_PUB_URL or endpoint_url).rstrip("/")
         self.s3_client = boto3.client(
             's3',
             endpoint_url=endpoint_url,
             aws_access_key_id=config.S3_ACCESS_KEY,
             aws_secret_access_key=config.S3_SECRET_KEY,
-            region_name='us-east-1'  # Required by boto3 but not used by MinIO
+            region_name='us-east-1',  # Required by boto3 but not used by MinIO
+            config=Config(signature_version="s3"),
         )
         self.bucket_name = config.S3_BUCKET_NAME
-        logger.info(f"S3Storage initialized :: Endpoint -> {endpoint_url} :: Bucket -> {self.bucket_name}")
+        logger.info(f"S3Storage initialized :: Endpoint -> {endpoint_url} :: PublicURL -> {self.public_base_url} :: Bucket -> {self.bucket_name}")
+
+    def _to_public_url(self, url: str) -> str:
+        """Rewrite an internally-signed URL's scheme+host to the public CDN."""
+        internal = urlsplit(url)
+        public = urlsplit(self.public_base_url)
+        return urlunsplit((public.scheme, public.netloc, internal.path, internal.query, internal.fragment))
     
     def generate_presigned_url(self, object_key: str, expiration: int = 3600) -> Optional[str]:
         """
@@ -50,6 +65,7 @@ class S3Storage:
                 },
                 ExpiresIn=expiration
             )
+            url = self._to_public_url(url)
             logger.debug(f"Generated presigned URL :: Key -> {object_key}")
             return url
         except ClientError as e:
@@ -90,7 +106,7 @@ class S3Storage:
                 },
                 ExpiresIn=expiration
             )
-            return (key, url)
+            return (key, self._to_public_url(url))
         except Exception as e:
             logger.error(f"Error generating presigned URL :: Key -> {key} :: Error -> {str(e)}")
             return (key, None)
