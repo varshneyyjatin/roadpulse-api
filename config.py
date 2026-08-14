@@ -23,9 +23,13 @@ REDIS_PASS = os.getenv("REDIS_PASS", "")
 KEY_PREFIX = os.getenv("KEY_PREFIX", "app")
 
 # S3/MinIO Configuration
-S3_PUB_URL = os.getenv("S3_PUB_URL", "localhost")
+# S3_HOST/S3_PORT is the internal address the API connects to MinIO on (e.g.
+# the "minio" service name inside the Docker network). S3_PUB_URL is the
+# public, internet-reachable URL (CDN/reverse proxy in front of MinIO) that
+# presigned URLs are rewritten to before being returned to clients.
 S3_HOST = os.getenv("S3_HOST", "localhost")
 S3_PORT = os.getenv("S3_PORT", "9000")
+S3_PUB_URL = os.getenv("S3_PUB_URL")
 S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY")
 S3_SECRET_KEY = os.getenv("S3_SECRET_KEY")
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "anpr-images")
